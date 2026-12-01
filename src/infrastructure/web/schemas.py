@@ -141,6 +141,13 @@ class ChatMessageOut(BaseModel):
     text: str
 
 
+class ExampleHintOut(BaseModel):
+    message_index: int
+    technique: str
+    move: str
+    text: str
+
+
 class SessionOut(BaseModel):
     session_id: UUID
     state: str
@@ -148,6 +155,7 @@ class SessionOut(BaseModel):
     effects: list[dict[str, str]]
     available_commands: list[AvailableCommand]
     history: list[ChatMessageOut] = Field(default_factory=list)
+    example_hints: list[ExampleHintOut] = Field(default_factory=list)
 
 
 class CreateSessionResponse(SessionOut):

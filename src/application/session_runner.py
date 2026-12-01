@@ -12,10 +12,12 @@ UserMessage в режимной стадии:
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from typing import Protocol
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from application.commands import (
     Command,
@@ -42,13 +44,14 @@ from application.fsm_service import FSMResult, FSMService
 from application.ports.answer_checker import AnswerChecker
 from application.ports.avatar import AvatarClient
 from application.ports.customer_profile import CustomerProfileGenerator, CustomerProfileStore
+from application.ports.example_hint import ExampleHintGenerator
 from application.ports.practice_evaluator import PracticeEvaluator
 from application.ports.session_store import SessionStore
 from application.ports.stage_director import StageDecision, StageDirector
 from application.ports.tts_client import TTSClient
 from domain.context import SessionContext
 from domain.states import FSMState
-from domain.types import ZONE_ORDER, ChatMessage
+from domain.types import ZONE_ORDER, ChatMessage, ExampleHintRecord
 from infrastructure.content.case_loader import resolve_case_id
 from infrastructure.content.cc_novichok import EXAMPLE_DIALOGUE
 from infrastructure.content.registry import DEFAULT_CASE_ID
@@ -56,6 +59,7 @@ from infrastructure.content.registry import DEFAULT_CASE_ID
 __all__ = ["AudioCachePort", "SessionRunner"]
 
 logger = logging.getLogger(__name__)
+_EXAMPLE_HINT_TIMEOUT_SECONDS = 5.0
 
 _MESSAGE_KEYS_RU: dict[str, str] = {
     "knowledge_locked_hint": (
@@ -104,6 +108,7 @@ class SessionRunner:
         stage_director: StageDirector | None = None,
         customer_profile_generator: CustomerProfileGenerator | None = None,
         customer_profile_store: CustomerProfileStore | None = None,
+        example_hint_generator: ExampleHintGenerator | None = None,
     ) -> None:
         self._fsm = fsm
         self._store = store
@@ -115,12 +120,19 @@ class SessionRunner:
         self._stage_director = stage_director
         self._customer_profile_generator = customer_profile_generator
         self._customer_profile_store = customer_profile_store
+        self._example_hint_generator = example_hint_generator
+        self._dispatch_locks: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------
     # Точка входа
     # ------------------------------------------------------------------
 
     async def dispatch(self, session_id: UUID, command: Command) -> FSMResult:
+        lock = self._dispatch_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            return await self._dispatch(session_id, command)
+
+    async def _dispatch(self, session_id: UUID, command: Command) -> FSMResult:
         snapshot = await self._store.load(session_id)
         if snapshot is None:
             state: FSMState = FSMState.INIT
@@ -433,8 +445,9 @@ class SessionRunner:
 
         if self._avatar is None:
             return (), ctx
+        avatar_ctx = dataclasses.replace(ctx, example_hints=()) if ctx.example_hints else ctx
         try:
-            text = await self._avatar.next_message(state, ctx)
+            text = await self._avatar.next_message(state, avatar_ctx)
         except Exception:
             logger.exception("avatar.next_message failed for state=%s", state)
             return (), ctx
@@ -453,10 +466,6 @@ class SessionRunner:
                 key = await self._audio_cache.put(audio, self._tts.extension)
                 avatar_fx.append(PlayAudio(url=f"/api/audio/{key}", mime=self._tts.mime))
 
-        hint = self._build_hint(state, ctx)
-        if hint is not None:
-            avatar_fx.append(hint)
-
         new_ctx = ctx
         if state in _HISTORY_STATES:
             new_history = (
@@ -464,6 +473,11 @@ class SessionRunner:
                 ChatMessage(role="assistant", text=text),
             )
             new_ctx = dataclasses.replace(ctx, dialog_history=new_history)
+
+        if state is FSMState.EXAMPLE:
+            hint, new_ctx = await self._build_example_hint(new_ctx)
+            if hint is not None:
+                avatar_fx.append(hint)
 
         return tuple(avatar_fx), new_ctx
 
@@ -482,6 +496,32 @@ class SessionRunner:
             self._customer_profile_store.set_customer_profile(profile, case_id)
         except Exception:
             logger.exception("customer profile generation failed (case_id=%s)", case_id)
+
+    async def _build_example_hint(
+        self, ctx: SessionContext
+    ) -> tuple[EmitHint | None, SessionContext]:
+        if self._example_hint_generator is None:
+            return self._build_hint(FSMState.EXAMPLE, ctx), ctx
+
+        try:
+            async with asyncio.timeout(_EXAMPLE_HINT_TIMEOUT_SECONDS):
+                hint = await self._example_hint_generator.generate(
+                    case_id=ctx.product_id,
+                    dialogue=ctx.dialog_history,
+                    previous_hints=ctx.example_hints,
+                )
+        except TimeoutError:
+            logger.warning("example hint generation timed out")
+            return None, ctx
+        except Exception:
+            logger.exception("example hint generation failed")
+            return None, ctx
+
+        if hint is None:
+            return None, ctx
+        record = ExampleHintRecord(message_index=len(ctx.dialog_history) - 1, hint=hint)
+        updated = dataclasses.replace(ctx, example_hints=(*ctx.example_hints, record))
+        return EmitHint(text=hint.text, technique=hint.technique, move=hint.move), updated
 
     @staticmethod
     def _build_hint(state: FSMState, ctx: SessionContext) -> EmitHint | None:

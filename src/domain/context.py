@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from domain.constants import TRAINING_QUIZ_QUESTIONS
 from domain.states import FSMState, Mode
-from domain.types import ChatMessage
+from domain.types import ChatMessage, ExampleHintRecord
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,8 @@ class SessionContext:
 
     # История диалога текущего режима. Сбрасывается при входе в новый режим.
     dialog_history: tuple[ChatMessage, ...] = field(default_factory=tuple)
+    # Разборы EXAMPLE по индексам реплик в текущей истории. Сохраняются отдельно.
+    example_hints: tuple[ExampleHintRecord, ...] = field(default_factory=tuple)
 
     # История текущего квиза (вопросы аватара + ответы сотрудника).
     # Нужна LLM-квизу, чтобы видеть заданный вопрос и весь ход проверки —

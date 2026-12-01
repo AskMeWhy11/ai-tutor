@@ -456,6 +456,7 @@ h1, h2, h3 {
 }
 
 .chat-log {
+    container: tutor-chat-log / inline-size;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -494,6 +495,90 @@ h1, h2, h3 {
     align-self: center;
     font-size: 13px;
     font-style: italic;
+}
+
+.example-hint-notice {
+    margin: 0;
+    padding: 8px 18px;
+    background: #faf7ff;
+    border-bottom: 1px solid var(--border);
+    color: #514567;
+    font-size: 12px;
+}
+.chat-example-turn {
+    display: grid;
+    row-gap: 4px;
+    min-width: 0;
+}
+.chat-example-turn > .chat-msg--bot { justify-self: start; }
+.example-analysis {
+    margin-top: 10px;
+    border-inline-start: 3px solid #9b8abd;
+    border-radius: 8px;
+    background: #f8f5fe;
+    color: #3e3451;
+    font-size: 13px;
+    white-space: normal;
+}
+.example-analysis summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 10px;
+    cursor: pointer;
+    list-style: none;
+    font-weight: 600;
+    color: #514075;
+}
+.example-analysis summary::-webkit-details-marker { display: none; }
+.example-analysis summary::before {
+    content: "";
+    flex: 0 0 14px;
+    height: 14px;
+    background: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23514075' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M9 18h6m-5 3h4M8 14.7A6 6 0 1 1 16 14.7l-1 1.3H9z'/%3E%3C/svg%3E");
+}
+.example-analysis summary::after {
+    content: "";
+    flex: 0 0 6px;
+    height: 6px;
+    margin-inline-start: auto;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+.example-analysis[open] summary::after { transform: rotate(225deg); }
+.example-analysis p {
+    margin: 0;
+    padding: 0 10px 9px;
+    white-space: pre-line;
+}
+.example-technique-tooltip {
+    visibility: hidden;
+    justify-self: start;
+    min-width: 0;
+    padding: 4px 8px;
+    margin-inline-start: 14px;
+    border-radius: 7px;
+    background: #403057;
+    color: #fff;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.chat-example-turn:has(.example-analysis:hover, summary:focus-visible) .example-technique-tooltip {
+    visibility: visible;
+}
+@container tutor-chat-log (min-width: 470px) {
+    .chat-example-turn {
+        display: flex;
+        align-items: flex-end;
+        gap: 8px;
+    }
+    .chat-example-turn > .chat-msg--bot { max-width: calc(100% - 140px); }
+    .example-technique-tooltip {
+        max-width: 132px;
+        margin-inline-start: 0;
+        margin-bottom: 36px;
+    }
 }
 
 .quick-actions {

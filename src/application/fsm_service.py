@@ -53,9 +53,9 @@ _DIALOG_STATES: frozenset[FSMState] = frozenset(
 
 
 def _reset_history_if_any(ctx: SessionContext) -> SessionContext:
-    if not ctx.dialog_history:
+    if not ctx.dialog_history and not ctx.example_hints:
         return ctx
-    return dataclasses.replace(ctx, dialog_history=())
+    return dataclasses.replace(ctx, dialog_history=(), example_hints=())
 
 
 class FSMService:
@@ -301,6 +301,7 @@ class FSMService:
             ctx,
             completed_modes=ctx.completed_modes | {Mode.EXAMPLE},
             dialog_history=(),
+            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 
@@ -360,6 +361,7 @@ class FSMService:
             completed_modes=ctx.completed_modes | {Mode.KNOWLEDGE},
             weak_zones_remaining=(),
             dialog_history=(),
+            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 
@@ -371,6 +373,7 @@ class FSMService:
             ctx,
             cycle_count=ctx.cycle_count + 1,
             dialog_history=(),
+            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 

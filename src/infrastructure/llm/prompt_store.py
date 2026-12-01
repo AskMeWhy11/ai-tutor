@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from domain.states import FSMState, Mode
 from infrastructure.content.registry import DEFAULT_CASE_ID, editable_case_ids
@@ -33,9 +35,13 @@ from infrastructure.llm.default_prompts import (
     default_start_notification_prompt,
 )
 
+if TYPE_CHECKING:
+    from infrastructure.persistence.postgres_prompts import PostgresPromptRepository
+
 __all__ = [
     "DYNAMIC_STATES",
     "EDITABLE_STATES",
+    "PROMPT_SCHEMA_VERSION",
     "PromptSnapshot",
     "PromptStore",
     "default_templates",
@@ -70,7 +76,16 @@ EDITABLE_STATES: Final[tuple[FSMState, ...]] = tuple(s for s in FSMState if s no
 # v10: QUIZ больше не отдельный режим — этап LEARNING_CHECK внутри TRAINING.
 #      quiz_prompt удалён; при миграции его текст дописывается секцией
 #      «ЭТАП LEARNING_CHECK» в TRAINING-промпт (без потери контента).
-_SCHEMA_VERSION: Final[int] = 10
+PROMPT_SCHEMA_VERSION: Final[int] = 10
+_SERVICE_FIELDS = (
+    "start_notification_prompt",
+    "client_check_sales_prompt",
+    "employee_check_sales_prompt",
+    "mentor_dialogue_completed_prompt",
+    "finish_notification_result_message_prompt",
+    "finish_notification_result_checklist_user_prompt",
+    "finish_notification_result_checklist_system_prompt",
+)
 
 
 def default_templates() -> dict[FSMState, str]:
@@ -151,8 +166,15 @@ class _CaseBundle:
 
 
 class PromptStore:
-    def __init__(self, path: Path, *, system_prompt_default: str = "") -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        system_prompt_default: str = "",
+        repository: PostgresPromptRepository | None = None,
+    ) -> None:
         self._path = path
+        self._repository = repository
         self._lock = threading.RLock()
         self._system_prompt: str = system_prompt_default
         self._templates: dict[FSMState, str] = {}
@@ -179,39 +201,32 @@ class PromptStore:
     # ----- публичный API: глобальные -----
 
     def get_template(self, state: FSMState) -> str:
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             return self._templates.get(state, "")
 
     def set_template(self, state: FSMState, text: str) -> None:
         if state in DYNAMIC_STATES:
             raise ValueError(f"Состояние {state.value} динамическое — редактирование запрещено")
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             self._templates[state] = text
-            self._flush_unlocked()
 
     def get_stage_director_prompt(self, mode: Mode, case_id: str | None = None) -> str:
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             template = self._bundle(case_id).stage_director_prompts.get(mode, "")
         return render_prompt(template, case_id)
 
     def restore_stage_director_prompt(self, mode: Mode, case_id: str | None = None) -> str:
         """Сбросить промпт судьи стадии режима к дефолту."""
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             cid = self._resolve_case(case_id)
             text = default_stage_director_prompts(cid)[mode]
             self._bundle(cid).stage_director_prompts[mode] = text
-            self._flush_unlocked()
             return text
 
     # ----- публичный API: per-case -----
 
     def get_mode_prompt(self, mode: Mode, case_id: str | None = None) -> str:
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             bundle = self._bundle(case_id)
             template = bundle.mode_prompts.get(mode, "")
             profile = bundle.customer_profile
@@ -223,21 +238,17 @@ class PromptStore:
     def set_customer_profile(self, profile: Any, case_id: str | None = None) -> None:
         """Сохранить активный профиль клиента (объект с as_placeholders())."""
         values = dict(profile.as_placeholders())
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             self._bundle(case_id).customer_profile = values
-            self._flush_unlocked()
 
     def get_customer_profile(self, case_id: str | None = None) -> dict[str, str] | None:
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             profile = self._bundle(case_id).customer_profile
             return dict(profile) if profile else None
 
     def get_customer_profile_prompts(self, case_id: str | None = None) -> tuple[str, str]:
         """(system, user) промпты create-customer-profile с подставленным контентом."""
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             cid = self._resolve_case(case_id)
             bundle = self._bundle(cid)
             system = (
@@ -248,13 +259,11 @@ class PromptStore:
 
     def restore_customer_profile_prompts(self, case_id: str | None = None) -> tuple[str, str]:
         """Сбросить промпты профиля клиента к дефолту."""
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             cid = self._resolve_case(case_id)
             bundle = self._bundle(cid)
             bundle.customer_profile_system_prompt = default_customer_profile_system_prompt(cid)
             bundle.customer_profile_user_prompt = default_customer_profile_user_prompt(cid)
-            self._flush_unlocked()
             return bundle.customer_profile_system_prompt, bundle.customer_profile_user_prompt
 
     def replace_all(
@@ -268,8 +277,7 @@ class PromptStore:
         case_id: str | None = None,
     ) -> None:
         """Сохранить глобальные промпты + per-case (mode/SD) для case_id."""
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             self._system_prompt = system_prompt
             self._templates = {s: t for s, t in templates.items() if s not in DYNAMIC_STATES}
             has_overrides = (
@@ -292,27 +300,23 @@ class PromptStore:
                     bundle.customer_profile_system_prompt = customer_profile_system_prompt
                 if customer_profile_user_prompt is not None:
                     bundle.customer_profile_user_prompt = customer_profile_user_prompt
-            self._flush_unlocked()
 
     def restore_mode_prompt(self, mode: Mode, case_id: str | None = None) -> str:
         """Сбросить промпт режима к дефолту (фактология из cases/<id>/)."""
-        self._ensure_loaded()
-        with self._lock:
+        with self._access(write=True):
             cid = self._resolve_case(case_id)
             text = default_mode_prompts(cid)[mode]
             self._bundle(cid).mode_prompts[mode] = text
-            self._flush_unlocked()
             return text
 
     def snapshot(self, case_id: str | None = None) -> PromptSnapshot:
-        self._ensure_loaded()
-        with self._lock:
+        with self._access():
             cid = self._resolve_case(case_id)
             bundle = self._bundle(cid)
             tpls = {s: self._templates.get(s, "") for s in EDITABLE_STATES}
             modes = {m: bundle.mode_prompts.get(m, "") for m in Mode}
             return PromptSnapshot(
-                version=_SCHEMA_VERSION,
+                version=PROMPT_SCHEMA_VERSION,
                 system_prompt=self._system_prompt,
                 templates=tpls,
                 mode_prompts=modes,
@@ -354,18 +358,36 @@ class PromptStore:
 
     # ----- внутреннее -----
 
-    def _ensure_loaded(self) -> None:
+    @contextmanager
+    def _access(self, *, write: bool = False) -> Iterator[None]:
+        with self._lock:
+            if self._repository is None:
+                self._ensure_file_loaded_unlocked()
+                yield
+                if write:
+                    self._flush_unlocked()
+                return
+
+            with self._repository.transaction(write=write) as tx:
+                document = tx.read()
+                if document is None:
+                    raise RuntimeError(
+                        "Промпты в PostgreSQL не найдены. Сначала импортируйте JSON."
+                    )
+                self._load_document_unlocked(document)
+                yield
+                if write:
+                    tx.write(self._document_unlocked(document))
+
+    def _ensure_file_loaded_unlocked(self) -> None:
         if self._loaded:
             return
-        with self._lock:
-            if self._loaded:
-                return
-            if self._path.exists():
-                self._load_unlocked()
-            else:
-                self._init_defaults_unlocked()
-                self._flush_unlocked()
-            self._loaded = True
+        if self._path.exists():
+            self._load_unlocked()
+        else:
+            self._init_defaults_unlocked()
+            self._flush_unlocked()
+        self._loaded = True
 
     def _init_defaults_unlocked(self) -> None:
         self._templates = default_templates()
@@ -385,12 +407,17 @@ class PromptStore:
             self._init_defaults_unlocked()
             return
 
-        version = raw.get("version", _SCHEMA_VERSION)
-        if version != _SCHEMA_VERSION:
+        self._load_document_unlocked(raw)
+        if raw.get("version", PROMPT_SCHEMA_VERSION) < PROMPT_SCHEMA_VERSION:
+            self._flush_unlocked()
+
+    def _load_document_unlocked(self, raw: dict[str, Any]) -> None:
+        version = raw.get("version", PROMPT_SCHEMA_VERSION)
+        if version != PROMPT_SCHEMA_VERSION:
             logger.warning(
-                "Версия %s файла промптов != %s, мигрирую/мерджу с дефолтами",
+                "Версия %s данных промптов != %s, объединяю с актуальной схемой",
                 version,
-                _SCHEMA_VERSION,
+                PROMPT_SCHEMA_VERSION,
             )
         # v<6: mode/quiz хранили отрендеренный контент. Сбрасываем их к
         # шаблонам с плейсхолдерами — контент теперь подставляется динамически.
@@ -435,21 +462,16 @@ class PromptStore:
                 )
                 for cid in editable_case_ids()
             }
-            self._flush_unlocked()
         elif isinstance(cases_raw, dict) and cases_raw:
             self._cases = self._load_cases_unlocked(cases_raw)
             if legacy_sd is not None and DEFAULT_CASE_ID in self._cases:
                 self._cases[DEFAULT_CASE_ID].stage_director_prompts = dict.fromkeys(Mode, legacy_sd)
-                self._flush_unlocked()
         else:
             # Миграция v4→v5: глобальные mode_prompts/quiz_prompt → DEFAULT_CASE_ID.
             self._cases = self._migrate_legacy_unlocked(raw, legacy_sd)
 
         if version < 8:
             self._migrate_placeholders_unlocked()
-        if version < _SCHEMA_VERSION:
-            # Апгрейд схемы (в т.ч. v10: merge quiz→training) — переписываем файл.
-            self._flush_unlocked()
 
     def _migrate_placeholders_unlocked(self) -> None:
         """v8: legacy-плейсхолдеры в сохранённых текстах → эталонный нейминг."""
@@ -569,6 +591,7 @@ class PromptStore:
             customer_profile_system_prompt=cp_sys,
             customer_profile_user_prompt=cp_user,
             customer_profile=profile,
+            **{key: str(entry.get(key) or "") for key in _SERVICE_FIELDS},
         )
 
     @staticmethod
@@ -585,24 +608,40 @@ class PromptStore:
                 merged[mode] = text
         return merged
 
-    def _flush_unlocked(self) -> None:
-        payload = {
-            "version": _SCHEMA_VERSION,
+    def _document_unlocked(self, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+        previous = previous or {}
+        cases = {}
+        for cid, bundle in self._cases.items():
+            existing = dict(previous.get("cases", {}).get(cid, {}))
+            # Эти поля уже перенесены в актуальные промпты при чтении старой версии.
+            existing.pop("quiz_prompt", None)
+            existing.pop("stage_director_prompt", None)
+            modes = {**(existing.get("mode_prompts") or {})}
+            directors = {**(existing.get("stage_director_prompts") or {})}
+            modes.update({m.value: bundle.mode_prompts.get(m, "") for m in Mode})
+            directors.update({m.value: bundle.stage_director_prompts.get(m, "") for m in Mode})
+            cases[cid] = {
+                **existing,
+                "mode_prompts": modes,
+                "stage_director_prompts": directors,
+                "customer_profile_system_prompt": bundle.customer_profile_system_prompt,
+                "customer_profile_user_prompt": bundle.customer_profile_user_prompt,
+                "customer_profile": bundle.customer_profile,
+                **{key: getattr(bundle, key) for key in _SERVICE_FIELDS},
+            }
+        return {
+            **previous,
+            "version": PROMPT_SCHEMA_VERSION,
             "system_prompt": self._system_prompt,
-            "templates": {s.value: self._templates.get(s, "") for s in EDITABLE_STATES},
-            "cases": {
-                cid: {
-                    "mode_prompts": {m.value: b.mode_prompts.get(m, "") for m in Mode},
-                    "stage_director_prompts": {
-                        m.value: b.stage_director_prompts.get(m, "") for m in Mode
-                    },
-                    "customer_profile_system_prompt": b.customer_profile_system_prompt,
-                    "customer_profile_user_prompt": b.customer_profile_user_prompt,
-                    "customer_profile": b.customer_profile,
-                }
-                for cid, b in self._cases.items()
+            "templates": {
+                **(previous.get("templates") or {}),
+                **{s.value: self._templates.get(s, "") for s in EDITABLE_STATES},
             },
+            "cases": cases,
         }
+
+    def _flush_unlocked(self) -> None:
+        payload = self._document_unlocked()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

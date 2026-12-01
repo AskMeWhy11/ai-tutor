@@ -27,3 +27,16 @@ class ChatMessage:
 
     role: ChatRole
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExampleHint:
+    technique: str
+    move: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExampleHintRecord:
+    message_index: int
+    hint: ExampleHint

@@ -17,7 +17,7 @@ from application.fsm_service import FSMResult
 from domain.context import SessionContext
 from domain.states import FSMState
 from infrastructure.web.command_mapper import available_commands_for
-from infrastructure.web.schemas import ChatMessageOut, CtxOut, SessionOut
+from infrastructure.web.schemas import ChatMessageOut, CtxOut, ExampleHintOut, SessionOut
 
 
 def serialize_ctx(ctx: SessionContext) -> CtxOut:
@@ -44,6 +44,13 @@ def serialize_effect(effect: Effect) -> dict[str, str]:
     if isinstance(effect, EmitText):
         return {"type": "emit_text", "text": effect.text}
     if isinstance(effect, EmitHint):
+        if effect.technique and effect.move:
+            return {
+                "type": "emit_hint",
+                "text": effect.text,
+                "technique": effect.technique,
+                "move": effect.move,
+            }
         return {"type": "emit_hint", "text": effect.text}
     if isinstance(effect, PlayAudio):
         return {"type": "play_audio", "url": effect.url, "mime": effect.mime}
@@ -67,6 +74,15 @@ def serialize_session(
         effects=[serialize_effect(e) for e in effects],
         available_commands=available_commands_for(state),
         history=serialize_history(ctx),
+        example_hints=[
+            ExampleHintOut(
+                message_index=record.message_index,
+                technique=record.hint.technique,
+                move=record.hint.move,
+                text=record.hint.text,
+            )
+            for record in ctx.example_hints
+        ],
     )
 
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +43,8 @@ class Settings(BaseSettings):
 
     # Промпты
     prompts_path: str = "var/prompts/templates.json"
+    prompts_backend: Literal["file", "postgres"] = "file"
+    database_url: SecretStr = SecretStr("")
 
     # Админка
     admin_username: str = "admin"

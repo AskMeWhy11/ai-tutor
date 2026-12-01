@@ -17,6 +17,7 @@ from application.fsm_service import FSMService
 from application.ports.answer_checker import AnswerChecker
 from application.ports.avatar import AvatarClient
 from application.ports.customer_profile import CustomerProfileGenerator
+from application.ports.example_hint import ExampleHintGenerator
 from application.ports.practice_evaluator import PracticeEvaluator
 from application.ports.session_store import SessionStore
 from application.ports.stage_director import StageDirector
@@ -24,6 +25,7 @@ from application.ports.stt_client import STTClient
 from application.ports.tts_client import TTSClient
 from application.session_runner import SessionRunner
 from infrastructure.config import Settings, get_settings
+from infrastructure.llm.gigachat_example_hint import GigaChatExampleHintGenerator
 from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.llm.stub_avatar import StubAvatar
 from infrastructure.llm.stub_checker import StubAnswerChecker
@@ -31,6 +33,7 @@ from infrastructure.llm.stub_customer_profile import StubCustomerProfileGenerato
 from infrastructure.llm.stub_practice_evaluator import StubPracticeEvaluator
 from infrastructure.llm.stub_stage_director import StubStageDirector
 from infrastructure.persistence.in_memory_session_store import InMemorySessionStore
+from infrastructure.persistence.postgres_prompts import PostgresPromptRepository, database_engine
 from infrastructure.stt.null_stt import NullSTT
 from infrastructure.stt.salute_speech import SaluteSpeechSTT
 from infrastructure.tts.audio_cache import FileAudioCache
@@ -78,6 +81,7 @@ def create_app(
     practice_evaluator: PracticeEvaluator | None = None,
     stage_director: StageDirector | None = None,
     customer_profile_generator: CustomerProfileGenerator | None = None,
+    example_hint_generator: ExampleHintGenerator | None = None,
 ) -> FastAPI:
     configure_logging()
     settings = settings or get_settings()
@@ -88,6 +92,11 @@ def create_app(
         ttl_seconds=settings.tts_cache_ttl_seconds,
         interval_seconds=settings.tts_cache_cleanup_interval_seconds,
     )
+    prompt_engine = (
+        database_engine(settings.database_url.get_secret_value())
+        if settings.prompts_backend == "postgres"
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -96,6 +105,8 @@ def create_app(
             yield
         finally:
             await cache_cleaner.stop()
+            if prompt_engine is not None:
+                prompt_engine.dispose()
 
     app = FastAPI(title="AI-наставник", version="0.1.0", lifespan=lifespan)
 
@@ -105,7 +116,11 @@ def create_app(
 
     fsm = FSMService()
     session_store = store or InMemorySessionStore()
-    prompt_store = PromptStore(settings.prompts_file)
+    repository = PostgresPromptRepository(prompt_engine) if prompt_engine is not None else None
+    prompt_store = PromptStore(settings.prompts_file, repository=repository)
+    if repository is not None:
+        # Fail at startup rather than serving defaults when the import was skipped.
+        prompt_store.snapshot()
 
     gigachat_client = _try_build_gigachat(settings)
 
@@ -119,6 +134,10 @@ def create_app(
     profile_generator = customer_profile_generator or _build_customer_profile_generator(
         settings, prompt_store, gigachat_client
     )
+    if example_hint_generator is None and gigachat_client is not None:
+        hint_client = _try_build_gigachat(settings)
+        if hint_client is not None:
+            example_hint_generator = GigaChatExampleHintGenerator(hint_client)
 
     runner = SessionRunner(
         fsm=fsm,
@@ -131,6 +150,7 @@ def create_app(
         stage_director=stage,
         customer_profile_generator=profile_generator,
         customer_profile_store=prompt_store,
+        example_hint_generator=example_hint_generator,
     )
 
     app.state.settings = settings

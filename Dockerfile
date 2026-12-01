@@ -32,6 +32,7 @@ FROM python:3.13-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src \
     PATH="/app/.venv/bin:$PATH"
 
 RUN set -eux; \
@@ -52,9 +53,13 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY src ./src
 COPY alembic ./alembic
-COPY russian_trusted_root_ca.cer ./
+COPY alembic.ini ./
 
-RUN mkdir -p /app/var/tts /app/var/prompts \
+RUN --mount=type=bind,source=.,target=/build-context \
+    if [ -f /build-context/russian_trusted_root_ca.cer ]; then \
+        cp /build-context/russian_trusted_root_ca.cer /app/; \
+    fi \
+    && mkdir -p /app/var/tts /app/var/prompts \
     && chown -R app:app /app
 
 USER app

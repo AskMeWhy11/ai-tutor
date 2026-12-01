@@ -41,6 +41,8 @@ class EmitHint(Effect):
     """Подсказка-обоснование к предыдущей реплике (режим EXAMPLE)."""
 
     text: str
+    technique: str = ""
+    move: str = ""
 
 
 @dataclass(frozen=True, slots=True)

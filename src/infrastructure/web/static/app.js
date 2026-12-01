@@ -22,6 +22,7 @@ const state = {
 
 const els = {
     chatLog: document.getElementById("chat-log"),
+    exampleHintNotice: document.getElementById("example-hint-notice"),
     sessState: document.getElementById("sess-state"),
     sessId: document.getElementById("sess-id"),
     avatarStatus: document.getElementById("avatar-status"),
@@ -229,14 +230,45 @@ function appendBubble(role, text) {
     return li;
 }
 
-function renderHistory(history) {
+let exampleTooltipIndex = 0;
+
+function attachExampleHint(turn, hint) {
+    const bubble = document.createElement("div");
+    bubble.className = turn.className;
+    bubble.append(...turn.childNodes);
+    turn.className = "chat-example-turn";
+
+    const analysis = document.createElement("details");
+    analysis.className = "example-analysis";
+    const summary = document.createElement("summary");
+    summary.textContent = hint.move;
+
+    const explanation = document.createElement("p");
+    explanation.textContent = hint.text;
+    analysis.append(summary, explanation);
+    bubble.append(analysis);
+
+    const tooltip = document.createElement("span");
+    tooltip.className = "example-technique-tooltip";
+    tooltip.id = `example-technique-${++exampleTooltipIndex}`;
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.textContent = `Техника ${hint.technique}`;
+    summary.setAttribute("aria-describedby", tooltip.id);
+    turn.append(bubble, tooltip);
+    els.chatLog.scrollTop = els.chatLog.scrollHeight;
+}
+
+function renderHistory(history, exampleHints) {
     if (!Array.isArray(history) || history.length === 0) return;
-    for (const msg of history) {
+    const hints = new Map(exampleHints.map((hint) => [hint.message_index, hint]));
+    for (const [index, msg] of history.entries()) {
         if (!msg || !msg.text) continue;
         if (msg.role === "user") {
             appendBubble("user", msg.text);
         } else if (msg.role === "assistant") {
-            appendBubble("ai", msg.text);
+            const bubble = appendBubble("ai", msg.text);
+            const hint = hints.get(index);
+            if (hint) attachExampleHint(bubble, hint);
         }
     }
 }
@@ -263,13 +295,18 @@ function playAudioIfAny(effects) {
 }
 
 function renderEffectsToChat(effects) {
+    let lastBubble = null;
     for (const eff of effects) {
         if (eff.type === "emit_text" && eff.text) {
-            appendBubble("ai", eff.text);
+            lastBubble = appendBubble("ai", eff.text);
         } else if (eff.type === "emit_hint" && eff.text) {
-            appendBubble("hint", `📌 ${eff.text}`);
+            if (eff.technique && eff.move && lastBubble) {
+                attachExampleHint(lastBubble, eff);
+            } else {
+                appendBubble("hint", `📌 ${eff.text}`);
+            }
         } else if (eff.type === "emit_message" && eff.key) {
-            appendBubble("ai", `[${eff.key}]`);
+            lastBubble = appendBubble("ai", `[${eff.key}]`);
         }
     }
 }
@@ -368,6 +405,7 @@ function applyServerState(data) {
 
     els.sessState.textContent = data.state;
     els.sessId.textContent = state.sessionId || "—";
+    els.exampleHintNotice.hidden = data.state !== "EXAMPLE" || !data.example_hints?.length;
 
     renderEffectsToChat(data.effects || []);
     playAudioIfAny(data.effects || []);
@@ -855,7 +893,7 @@ async function initSession() {
         if (data) {
             state.sessionId = sid;
             localStorage.setItem(STORAGE_KEY, sid);
-            renderHistory(data.history || []);
+            renderHistory(data.history || [], data.example_hints || []);
             applyServerState(data);
             return;
         }

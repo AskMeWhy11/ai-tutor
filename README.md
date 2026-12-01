@@ -56,7 +56,7 @@ The simulator supports multiple cases (products / sales methodologies) — see [
 | Domain (states, events, transitions, context) | ✅ ready |
 | Application (FSMService, SessionRunner, commands, effects, ports) | ✅ ready |
 | Persistence (sessions) | ⚠️ in-memory (`InMemorySessionStore`); Postgres — queued |
-| Prompt storage | ✅ file-based `PromptStore` (`var/prompts/templates.json`) |
+| Prompt storage | ✅ file-based or PostgreSQL `PromptStore` ([migration](docs/PROMPT_MIGRATION.md)) |
 | LLM | ✅ GigaChat adapters (avatar, answer_checker, practice_evaluator, quiz_director, stage_director) + stubs for tests/offline |
 | TTS | ✅ SaluteSpeech + `NullTTS` (fallback), file-based audio cache |
 | STT | ✅ SaluteSpeech (`/api/stt`) + Web Speech API as fallback |
@@ -253,7 +253,7 @@ Access is protected by `require_admin` (`infrastructure/web/security.py`). Templ
 | `POST` | `/admin/prompts/{case_id}/mode/{mode_key}/restore` | Restore default mode prompt |
 | `POST` | `/admin/prompts/{case_id}/quiz/restore` | Restore default quiz prompt |
 
-Prompts are stored in `var/prompts/templates.json` via `PromptStore` (`infrastructure/llm/prompt_store.py`). Defaults — `infrastructure/llm/default_prompts.py`.
+`PromptStore` reads `var/prompts/templates.json` by default and supports PostgreSQL via `PROMPTS_BACKEND=postgres`. See [prompt migration and rollback](docs/PROMPT_MIGRATION.md). Defaults are defined in `infrastructure/llm/default_prompts.py`.
 
 ---
 
@@ -543,7 +543,7 @@ AI-наставник для обучения клиентских менедж�
 | Domain (states, events, transitions, context) | ✅ готов |
 | Application (FSMService, SessionRunner, commands, effects, ports) | ✅ готов |
 | Persistence (сессии) | ⚠️ in-memory (`InMemorySessionStore`); Postgres — в очереди |
-| Хранилище промптов | ✅ файловый `PromptStore` (`var/prompts/templates.json`) |
+| Хранилище промптов | ✅ файл или PostgreSQL ([перенос](docs/PROMPT_MIGRATION.md)) |
 | LLM | ✅ GigaChat-адаптеры (avatar, answer_checker, practice_evaluator, quiz_director, stage_director) + стабы для тестов/офлайна |
 | TTS | ✅ SaluteSpeech + `NullTTS` (фолбэк), файловый кэш аудио |
 | STT | ✅ SaluteSpeech (`/api/stt`) + Web Speech API как fallback |
@@ -740,7 +740,7 @@ Dockerfile, docker-compose.yml
 | `POST` | `/admin/prompts/{case_id}/mode/{mode_key}/restore` | Восстановить промпт режима по умолчанию |
 | `POST` | `/admin/prompts/{case_id}/quiz/restore` | Восстановить промпт квиза по умолчанию |
 
-Промпты хранятся в `var/prompts/templates.json` через `PromptStore` (`infrastructure/llm/prompt_store.py`). Дефолты — `infrastructure/llm/default_prompts.py`.
+По умолчанию `PromptStore` читает `var/prompts/templates.json`. Режим `PROMPTS_BACKEND=postgres` включает PostgreSQL после [переноса и сверки промптов](docs/PROMPT_MIGRATION.md). Значения по умолчанию определены в `infrastructure/llm/default_prompts.py`.
 
 ---
 

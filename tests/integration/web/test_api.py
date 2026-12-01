@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from composition.app import create_app
+from domain.types import ExampleHint
 from infrastructure.persistence.in_memory_session_store import InMemorySessionStore
 from infrastructure.tts.null_tts import NullTTS
 
@@ -56,6 +57,35 @@ def test_create_session_no_audio_with_null_tts(client: TestClient) -> None:
     """NullTTS не должен порождать PlayAudio."""
     body = client.post("/api/sessions").json()
     assert not [e for e in body["effects"] if e["type"] == "play_audio"]
+
+
+@pytest.mark.integration
+def test_example_hint_is_attached_to_the_history_after_reloading() -> None:
+    class Generator:
+        async def generate(self, *, case_id, dialogue, previous_hints):
+            return ExampleHint("SPIN", "Ситуационный вопрос", "Уточняет исходную ситуацию.")
+
+    client = TestClient(create_app(tts=NullTTS(), example_hint_generator=Generator()))
+    response = client.post(
+        "/api/sessions", json={"product_id": "cc_novichok", "initial_mode": "example"},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["state"] == "EXAMPLE"
+    note = next(effect for effect in payload["effects"] if effect["type"] == "emit_hint")
+    assert note == {
+        "type": "emit_hint",
+        "technique": "SPIN",
+        "move": "Ситуационный вопрос",
+        "text": "Уточняет исходную ситуацию.",
+    }
+
+    reloaded = client.get(f"/api/sessions/{payload['session_id']}").json()
+    assert reloaded["history"] == payload["history"]
+    assert reloaded["example_hints"] == [
+        {"message_index": 0, "technique": note["technique"], "move": note["move"], "text": note["text"]},
+    ]
+    assert reloaded["history"][0]["role"] == "assistant"
 
 
 @pytest.mark.integration

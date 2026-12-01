@@ -17,6 +17,8 @@ dump.md
 *.md
 !README.md
 var/
+build/
+scratch/
 .env
 .env.*
 !.env.example

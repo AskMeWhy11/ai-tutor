@@ -35,9 +35,9 @@
                     {% if mode.model and mode.model not in models %}
                     <option selected disabled>{{ mode.model }} · сохранённая модель</option>
                     {% endif %}
-                    {% for model in models %}
+                    {% for model, label in models.items() %}
                     <option value="{{ model }}" {% if model == mode.model %}selected{% endif %}>
-                        {{ model }}
+                        {{ label }}
                     </option>
                     {% endfor %}
                 </select>

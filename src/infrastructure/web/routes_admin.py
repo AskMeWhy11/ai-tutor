@@ -61,6 +61,11 @@ _MODE_LABELS: dict[Mode, str] = {
     Mode.KNOWLEDGE: "KNOWLEDGE — наставник, прокачивает западающие зоны",
 }
 
+_MODEL_DISPLAY_NAMES = {
+    "GigaChat": "GigaChat Lite",
+    "GigaChat-2": "GigaChat 2 Lite",
+}
+
 _ZONE_LABELS: dict[str, str] = {
     "needs": "Выявление потребности",
     "pitch": "Презентация продукта",
@@ -131,6 +136,14 @@ async def _gigachat_models(request: Request) -> tuple[list[str], str]:
     return models, "" if models else "GigaChat не вернул доступных моделей для диалога."
 
 
+def _model_label(model_id: str) -> str:
+    family = model_id.removesuffix("-preview")
+    name = _MODEL_DISPLAY_NAMES.get(family, family.replace("-", " "))
+    if family != model_id:
+        name += " Preview"
+    return f"{name} ({model_id})"
+
+
 async def _render_models(
     request: Request,
     case_id: str,
@@ -147,7 +160,7 @@ async def _render_models(
         "admin_models.html",
         {
             "case_id": case_id,
-            "models": models,
+            "models": {model_id: _model_label(model_id) for model_id in models},
             "modes": [
                 {"key": mode.value, "label": _MODE_LABELS[mode], "model": selected.get(mode)}
                 for mode in Mode

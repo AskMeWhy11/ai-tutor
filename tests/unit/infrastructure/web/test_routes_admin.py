@@ -95,7 +95,13 @@ def test_admin_model_settings_require_auth(client: TestClient) -> None:
 def test_admin_model_settings_use_catalog_and_persist_per_mode(
     auth_client: TestClient, settings: Settings
 ) -> None:
-    model_ids = ("GigaChat-2", "GigaChat-2-Max", "Embeddings", "GigaEmbeddings-3B-2025-09")
+    model_ids = (
+        "GigaChat-2",
+        "GigaChat-2-Max",
+        "GigaChat-2-preview",
+        "Embeddings",
+        "GigaEmbeddings-3B-2025-09",
+    )
     catalog = AsyncMock(
         return_value=SimpleNamespace(data=[SimpleNamespace(id_=name) for name in model_ids])
     )
@@ -108,6 +114,9 @@ def test_admin_model_settings_use_catalog_and_persist_per_mode(
     catalog.assert_awaited_once()
     assert f"По умолчанию ({settings.gigachat_model})" in page.text
     assert 'value="GigaChat-2-Max"' in page.text
+    assert "GigaChat 2 Lite (GigaChat-2)" in page.text
+    assert "GigaChat 2 Max (GigaChat-2-Max)" in page.text
+    assert "GigaChat 2 Lite Preview (GigaChat-2-preview)" in page.text
     assert 'value="Embeddings"' not in page.text
     assert 'value="GigaEmbeddings-3B-2025-09"' not in page.text
     assert all(f'action="/admin/models/{mode.value}"' in page.text for mode in Mode)

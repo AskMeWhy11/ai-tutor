@@ -233,10 +233,11 @@ function appendBubble(role, text) {
 let exampleTooltipIndex = 0;
 
 function attachExampleHint(turn, hint) {
+    const userTurn = turn.classList.contains("chat-msg--user");
     const bubble = document.createElement("div");
     bubble.className = turn.className;
     bubble.append(...turn.childNodes);
-    turn.className = "chat-example-turn";
+    turn.className = userTurn ? "chat-example-turn chat-example-turn--user" : "chat-example-turn";
 
     const analysis = document.createElement("details");
     analysis.className = "example-analysis";
@@ -258,17 +259,52 @@ function attachExampleHint(turn, hint) {
     els.chatLog.scrollTop = els.chatLog.scrollHeight;
 }
 
-function renderHistory(history, exampleHints) {
+const SALES_ASSESSMENT_LABELS = {
+    appropriate: "Уместно",
+    partly_appropriate: "Частично уместно",
+    inappropriate: "Неуместно",
+    not_used: "Приём не использован",
+};
+
+function attachSalesAssessment(turn, assessment) {
+    const bubble = turn.querySelector(".chat-msg--bot") || turn;
+    const details = document.createElement("details");
+    details.className = "example-analysis example-analysis--assessment";
+    const summary = document.createElement("summary");
+    const label = SALES_ASSESSMENT_LABELS[assessment.verdict];
+    summary.textContent = `Оценка техники · ${label}`;
+    details.append(summary);
+
+    if (assessment.technique && assessment.move) {
+        const technique = document.createElement("p");
+        technique.textContent = `${assessment.technique} · ${assessment.move}`;
+        details.append(technique);
+    }
+
+    const explanation = document.createElement("p");
+    explanation.textContent = assessment.text;
+    details.append(explanation);
+    bubble.append(details);
+    els.chatLog.scrollTop = els.chatLog.scrollHeight;
+}
+
+function renderHistory(history, exampleHints, salesAssessments, practiceHints) {
     if (!Array.isArray(history) || history.length === 0) return;
     const hints = new Map(exampleHints.map((hint) => [hint.message_index, hint]));
+    const userHints = new Map(practiceHints.map((hint) => [hint.message_index, hint]));
+    const assessments = new Map(salesAssessments.map((item) => [item.message_index, item]));
     for (const [index, msg] of history.entries()) {
         if (!msg || !msg.text) continue;
         if (msg.role === "user") {
-            appendBubble("user", msg.text);
+            const bubble = appendBubble("user", msg.text);
+            const hint = userHints.get(index);
+            if (hint) attachExampleHint(bubble, hint);
         } else if (msg.role === "assistant") {
             const bubble = appendBubble("ai", msg.text);
             const hint = hints.get(index);
             if (hint) attachExampleHint(bubble, hint);
+            const assessment = assessments.get(index);
+            if (assessment) attachSalesAssessment(bubble, assessment);
         }
     }
 }
@@ -294,17 +330,21 @@ function playAudioIfAny(effects) {
     playAudioOnBubble(bubble, audio.url);
 }
 
-function renderEffectsToChat(effects) {
+function renderEffectsToChat(effects, userBubble) {
     let lastBubble = null;
     for (const eff of effects) {
         if (eff.type === "emit_text" && eff.text) {
             lastBubble = appendBubble("ai", eff.text);
         } else if (eff.type === "emit_hint" && eff.text) {
-            if (eff.technique && eff.move && lastBubble) {
+            if (eff.message_role === "user") {
+                if (userBubble) attachExampleHint(userBubble, eff);
+            } else if (eff.technique && eff.move && lastBubble) {
                 attachExampleHint(lastBubble, eff);
             } else {
                 appendBubble("hint", `📌 ${eff.text}`);
             }
+        } else if (eff.type === "emit_sales_assessment" && lastBubble) {
+            attachSalesAssessment(lastBubble, eff);
         } else if (eff.type === "emit_message" && eff.key) {
             lastBubble = appendBubble("ai", `[${eff.key}]`);
         }
@@ -372,8 +412,8 @@ async function sendUserMessage(text) {
     if (!trimmed) return;
 
     if (isDialogState()) {
-        appendBubble("user", trimmed);
-        await sendCommand({ type: "user_message", text: trimmed });
+        const userBubble = appendBubble("user", trimmed);
+        await sendCommand({ type: "user_message", text: trimmed }, userBubble);
         return;
     }
 
@@ -384,11 +424,11 @@ async function sendUserMessage(text) {
     await sendCommand(payload);
 }
 
-async function sendCommand(payload) {
+async function sendCommand(payload, userBubble) {
     if (!state.sessionId) return;
     try {
         const data = await apiSendCommand(state.sessionId, payload);
-        applyServerState(data);
+        applyServerState(data, userBubble);
     } catch (err) {
         console.error(err);
         appendBubble("hint", `⚠️ Ошибка: ${err.message}`);
@@ -397,7 +437,7 @@ async function sendCommand(payload) {
 
 // ---------- Применение state с сервера ----------
 
-function applyServerState(data) {
+function applyServerState(data, userBubble) {
     state.currentState = data.state;
     state.availableCommands = data.available_commands || [];
     state.knowledgeUnlocked = !!(data.ctx && data.ctx.knowledge_unlocked);
@@ -405,9 +445,12 @@ function applyServerState(data) {
 
     els.sessState.textContent = data.state;
     els.sessId.textContent = state.sessionId || "—";
-    els.exampleHintNotice.hidden = data.state !== "EXAMPLE" || !data.example_hints?.length;
+    const hasExampleFeedback = data.state === "EXAMPLE"
+        && (data.example_hints?.length || data.example_sales_assessments?.length);
+    const hasPracticeHints = data.state === "PRACTICE" && data.practice_hints?.length;
+    els.exampleHintNotice.hidden = !(hasExampleFeedback || hasPracticeHints);
 
-    renderEffectsToChat(data.effects || []);
+    renderEffectsToChat(data.effects || [], userBubble);
     playAudioIfAny(data.effects || []);
     renderQuickActions();
     updateComposerPlaceholder();
@@ -893,7 +936,12 @@ async function initSession() {
         if (data) {
             state.sessionId = sid;
             localStorage.setItem(STORAGE_KEY, sid);
-            renderHistory(data.history || [], data.example_hints || []);
+            renderHistory(
+                data.history || [],
+                data.example_hints || [],
+                data.example_sales_assessments || [],
+                data.practice_hints || [],
+            );
             applyServerState(data);
             return;
         }

@@ -36,6 +36,7 @@ from application.effects import (
     Effect,
     EmitHint,
     EmitMessage,
+    EmitSalesAssessment,
     EmitText,
     PersistSession,
     PlayAudio,
@@ -45,13 +46,21 @@ from application.ports.answer_checker import AnswerChecker
 from application.ports.avatar import AvatarClient
 from application.ports.customer_profile import CustomerProfileGenerator, CustomerProfileStore
 from application.ports.example_hint import ExampleHintGenerator
+from application.ports.example_sales_evaluator import ExampleSalesEvaluator
 from application.ports.practice_evaluator import PracticeEvaluator
 from application.ports.session_store import SessionStore
 from application.ports.stage_director import StageDecision, StageDirector
 from application.ports.tts_client import TTSClient
 from domain.context import SessionContext
-from domain.states import FSMState
-from domain.types import ZONE_ORDER, ChatMessage, ExampleHintRecord
+from domain.states import FSMState, Mode
+from domain.types import (
+    ZONE_ORDER,
+    ChatMessage,
+    ExampleHint,
+    ExampleHintRecord,
+    ExampleSalesAssessment,
+    ExampleSalesAssessmentRecord,
+)
 from infrastructure.content.case_loader import resolve_case_id
 from infrastructure.content.cc_novichok import EXAMPLE_DIALOGUE
 from infrastructure.content.registry import DEFAULT_CASE_ID
@@ -59,7 +68,8 @@ from infrastructure.content.registry import DEFAULT_CASE_ID
 __all__ = ["AudioCachePort", "SessionRunner"]
 
 logger = logging.getLogger(__name__)
-_EXAMPLE_HINT_TIMEOUT_SECONDS = 5.0
+_SALES_HINT_TIMEOUT_SECONDS = 5.0
+_EXAMPLE_SALES_TIMEOUT_SECONDS = 5.0
 
 _MESSAGE_KEYS_RU: dict[str, str] = {
     "knowledge_locked_hint": (
@@ -109,6 +119,7 @@ class SessionRunner:
         customer_profile_generator: CustomerProfileGenerator | None = None,
         customer_profile_store: CustomerProfileStore | None = None,
         example_hint_generator: ExampleHintGenerator | None = None,
+        example_sales_evaluator: ExampleSalesEvaluator | None = None,
     ) -> None:
         self._fsm = fsm
         self._store = store
@@ -121,6 +132,7 @@ class SessionRunner:
         self._customer_profile_generator = customer_profile_generator
         self._customer_profile_store = customer_profile_store
         self._example_hint_generator = example_hint_generator
+        self._example_sales_evaluator = example_sales_evaluator
         self._dispatch_locks: WeakValueDictionary[UUID, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------
@@ -162,7 +174,15 @@ class SessionRunner:
             )
 
         # 2) Реплика аватара.
-        avatar_effects, ctx_after_avatar = await self._build_avatar_effects(cur_state, cur_ctx)
+        if (
+            cur_state is FSMState.PRACTICE
+            and isinstance(command, UserMessage)
+            and len(cur_ctx.dialog_history) > len(ctx.dialog_history)
+            and self._example_hint_generator is not None
+        ):
+            avatar_effects, ctx_after_avatar = await self._build_practice_turn(cur_ctx)
+        else:
+            avatar_effects, ctx_after_avatar = await self._build_avatar_effects(cur_state, cur_ctx)
         if ctx_after_avatar is not cur_ctx:
             await self._store.save(session_id, cur_state, ctx_after_avatar)
         cur_ctx = ctx_after_avatar
@@ -445,7 +465,11 @@ class SessionRunner:
 
         if self._avatar is None:
             return (), ctx
-        avatar_ctx = dataclasses.replace(ctx, example_hints=()) if ctx.example_hints else ctx
+        avatar_ctx = ctx
+        if ctx.example_hints or ctx.example_sales_assessments or ctx.practice_hints:
+            avatar_ctx = dataclasses.replace(
+                ctx, example_hints=(), example_sales_assessments=(), practice_hints=()
+            )
         try:
             text = await self._avatar.next_message(state, avatar_ctx)
         except Exception:
@@ -475,11 +499,37 @@ class SessionRunner:
             new_ctx = dataclasses.replace(ctx, dialog_history=new_history)
 
         if state is FSMState.EXAMPLE:
-            hint, new_ctx = await self._build_example_hint(new_ctx)
+            (hint, new_ctx), assessment = await asyncio.gather(
+                self._build_example_hint(new_ctx),
+                self._evaluate_example_sales(new_ctx),
+            )
             if hint is not None:
                 avatar_fx.append(hint)
+            if assessment is not None:
+                record = ExampleSalesAssessmentRecord(len(new_ctx.dialog_history) - 1, assessment)
+                new_ctx = dataclasses.replace(
+                    new_ctx, example_sales_assessments=(*new_ctx.example_sales_assessments, record)
+                )
+                avatar_fx.append(EmitSalesAssessment(assessment))
 
         return tuple(avatar_fx), new_ctx
+
+    async def _build_practice_turn(
+        self, ctx: SessionContext
+    ) -> tuple[tuple[Effect, ...], SessionContext]:
+        (effects, updated), hint = await asyncio.gather(
+            self._build_avatar_effects(FSMState.PRACTICE, ctx),
+            self._generate_sales_hint(Mode.PRACTICE, ctx),
+        )
+        if hint is None:
+            return effects, updated
+
+        record = ExampleHintRecord(message_index=len(ctx.dialog_history) - 1, hint=hint)
+        updated = dataclasses.replace(updated, practice_hints=(*ctx.practice_hints, record))
+        return (
+            (*effects, EmitHint(hint.text, hint.technique, hint.move, message_role="user")),
+            updated,
+        )
 
     async def _prepare_customer_profile(self, ctx: SessionContext) -> None:
         """Старт практики: сгенерировать профиль клиента и сохранить в bundle.
@@ -503,25 +553,44 @@ class SessionRunner:
         if self._example_hint_generator is None:
             return self._build_hint(FSMState.EXAMPLE, ctx), ctx
 
-        try:
-            async with asyncio.timeout(_EXAMPLE_HINT_TIMEOUT_SECONDS):
-                hint = await self._example_hint_generator.generate(
-                    case_id=ctx.product_id,
-                    dialogue=ctx.dialog_history,
-                    previous_hints=ctx.example_hints,
-                )
-        except TimeoutError:
-            logger.warning("example hint generation timed out")
-            return None, ctx
-        except Exception:
-            logger.exception("example hint generation failed")
-            return None, ctx
-
+        hint = await self._generate_sales_hint(Mode.EXAMPLE, ctx)
         if hint is None:
             return None, ctx
         record = ExampleHintRecord(message_index=len(ctx.dialog_history) - 1, hint=hint)
         updated = dataclasses.replace(ctx, example_hints=(*ctx.example_hints, record))
         return EmitHint(text=hint.text, technique=hint.technique, move=hint.move), updated
+
+    async def _generate_sales_hint(self, mode: Mode, ctx: SessionContext) -> ExampleHint | None:
+        if self._example_hint_generator is None:
+            return None
+        previous_hints = ctx.practice_hints if mode is Mode.PRACTICE else ctx.example_hints
+        try:
+            async with asyncio.timeout(_SALES_HINT_TIMEOUT_SECONDS):
+                return await self._example_hint_generator.generate(
+                    case_id=ctx.product_id,
+                    dialogue=ctx.dialog_history,
+                    previous_hints=previous_hints,
+                    mode=mode,
+                )
+        except TimeoutError:
+            logger.warning("sales hint generation timed out for mode=%s", mode)
+        except Exception:
+            logger.exception("sales hint generation failed for mode=%s", mode)
+        return None
+
+    async def _evaluate_example_sales(self, ctx: SessionContext) -> ExampleSalesAssessment | None:
+        if self._example_sales_evaluator is None:
+            return None
+        try:
+            async with asyncio.timeout(_EXAMPLE_SALES_TIMEOUT_SECONDS):
+                return await self._example_sales_evaluator.evaluate(
+                    case_id=ctx.product_id, dialogue=ctx.dialog_history
+                )
+        except TimeoutError:
+            logger.warning("example sales evaluation timed out")
+        except Exception:
+            logger.exception("example sales evaluation failed")
+        return None
 
     @staticmethod
     def _build_hint(state: FSMState, ctx: SessionContext) -> EmitHint | None:

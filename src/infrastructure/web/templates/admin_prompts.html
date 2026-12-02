@@ -327,6 +327,13 @@
                     onsubmit="return confirm('Восстановить промпт подсказок EXAMPLE по умолчанию? Текущий текст будет перезаписан.');">
                 </form>
 
+                <form method="post" id="save-example-sales-evaluator"
+                    action="/admin/prompts/{{ case_id }}/example-sales-evaluator#example-sales-evaluator"></form>
+                <form method="post" id="restore-example-sales-evaluator"
+                    action="/admin/prompts/{{ case_id }}/example-sales-evaluator/restore"
+                    onsubmit="return confirm('Восстановить промпт оценщика EXAMPLE по умолчанию? Текущий текст будет перезаписан.');">
+                </form>
+
                 {# ===== Промпты режимов / квиз ===== #}
                 <form method="post" action="/admin/prompts" class="admin-form">
                     <input type="hidden" name="case_id" value="{{ case_id }}">
@@ -381,10 +388,40 @@
                             диалог и предыдущие разборы. Формат ответа фиксирован: JSON со строками
                             <code>technique</code>, <code>move</code>, <code>text</code> или
                             <code>null</code>, если в реплике нет приёма для разбора.
+                            В PRACTICE этот же текст служит справочником техник для разбора реплик стажёра.
                         </p>
                         <textarea id="example_hint_prompt" name="example_hint_prompt" rows="10"
                             form="save-example-hint" aria-describedby="example-hint-format"
                             required>{{ example_hint_prompt }}</textarea>
+                    </div>
+                    <div class="admin-card" id="example-sales-evaluator">
+                        <div class="admin-row">
+                            <label class="admin-label" for="example_sales_prompt">
+                                EXAMPLE — оценщик применения техник продаж
+                            </label>
+                            <div class="admin-row-actions">
+                                <button type="submit" form="save-example-sales-evaluator" class="btn btn-primary">
+                                    Сохранить промпт оценщика</button>
+                                <button type="submit" form="restore-example-sales-evaluator" class="btn btn-warn">
+                                    Восстановить по умолчанию</button>
+                            </div>
+                        </div>
+                        {% if example_sales_error %}
+                        <p class="admin-flash admin-flash--error" role="alert">{{ example_sales_error }}</p>
+                        {% elif example_sales_status == "saved" %}
+                        <p class="admin-flash" role="status">Промпт оценщика сохранён.</p>
+                        {% elif example_sales_status == "restored" %}
+                        <p class="admin-flash" role="status">Промпт оценщика восстановлен.</p>
+                        {% endif %}
+                        <p class="admin-hint" id="example-sales-format">
+                            Оценщик отключён в EXAMPLE. Сохранённый промпт доступен для редактирования.
+                            При включении GigaChat получит историю, фактологию и промпт разбора
+                            как справочник техник. Формат ответа — JSON со строками <code>verdict</code>,
+                            <code>technique</code>, <code>move</code>, <code>text</code> или <code>null</code>.
+                        </p>
+                        <textarea id="example_sales_prompt" name="example_sales_prompt" rows="10"
+                            form="save-example-sales-evaluator" aria-describedby="example-sales-format"
+                            required>{{ example_sales_prompt }}</textarea>
                     </div>
                     {% endif %}
                     {% endfor %}

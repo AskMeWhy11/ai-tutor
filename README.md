@@ -1,6 +1,6 @@
 # AI-Tutor
 
-[🇷🇺 Русский](#-русская-версия) · [🇬🇧 English](#-english-version)
+[🇷🇺 Русский](#-русская-версия) · [🇬🇧 English](#-english-version) · [Тренажёр / Live app](https://fppzo.ru/)
 
 ---
 
@@ -11,6 +11,7 @@
 ### Contents
 
 - [What it is](#what-it-is)
+- [EXAMPLE and PRACTICE hints](#example-and-practice-hints)
 - [Current state](#current-state)
 - [Architecture](#architecture)
 - [Stack](#stack)
@@ -47,6 +48,14 @@ If Practice is unsuccessful, the loop **Example → Practice → Knowledge** run
 
 The simulator supports multiple cases (products / sales methodologies) — see [Cases and content](#cases-and-content).
 
+#### EXAMPLE and PRACTICE hints
+
+When AI plays the bank employee, a collapsible lightbulb card can appear inside its message. The card names the sales move and explains why it was used. Hover over the card or focus its header with the keyboard to see the sales technique beside or below the message.
+
+A separate GigaChat client reads the dialogue, case facts, and earlier hints from the same dialogue. The GigaChat client that writes the employee's replies receives only the conversation and the context for its role. Earlier hints reappear when the chat history is loaded within the same session.
+
+In PRACTICE, the same hint generator analyzes the trainee’s latest message while the avatar plays the client. It uses the case’s current hint prompt as a reference for sales techniques. When it recognizes a move, it displays a card under the trainee’s message and restores it with the session history.
+
 ---
 
 ### Current state
@@ -55,9 +64,9 @@ The simulator supports multiple cases (products / sales methodologies) — see [
 |---|---|
 | Domain (states, events, transitions, context) | ✅ ready |
 | Application (FSMService, SessionRunner, commands, effects, ports) | ✅ ready |
-| Persistence (sessions) | ⚠️ in-memory (`InMemorySessionStore`); Postgres — queued |
-| Prompt storage | ✅ file-based or PostgreSQL `PromptStore` ([migration](docs/PROMPT_MIGRATION.md)) |
-| LLM | ✅ GigaChat adapters (avatar, answer_checker, practice_evaluator, quiz_director, stage_director) + stubs for tests/offline |
+| Sessions | In memory (`InMemorySessionStore`) |
+| Prompt storage | PostgreSQL in production, JSON by default for local development ([migration](docs/PROMPT_MIGRATION.md)) |
+| LLM | GigaChat adapters for dialogue, evaluation, training, and EXAMPLE/PRACTICE hints. Offline stubs support the core dialogue flow |
 | TTS | ✅ SaluteSpeech + `NullTTS` (fallback), file-based audio cache |
 | STT | ✅ SaluteSpeech (`/api/stt`) + Web Speech API as fallback |
 | Case content | ✅ multi-case (`dialogues.md`, `facts.md`, `checklist.json`) + `default/` references |
@@ -91,7 +100,7 @@ infrastructure ──▶ application ──▶ domain
 
 **SessionRunner** is an async coordinator: loads the snapshot, invokes FSMService, executes effects (persist, LLM calls through ports, TTS synthesis, audio cache), and returns the enriched result.
 
-**Ports** (`application/ports/`): `avatar`, `answer_checker`, `practice_evaluator`, `quiz_director`, `stage_director`, `session_store`, `tts_client`, `stt_client`. Each has a real adapter (`gigachat_*` / `salute_speech`) and a test adapter (`stub_*` / `null_*`).
+**Ports** (`application/ports/`) include `avatar`, `example_hint`, `answer_checker`, `practice_evaluator`, `stage_director`, `session_store`, `tts_client`, and `stt_client`.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for details.
 
@@ -110,8 +119,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for details.
 | Multipart forms | python-multipart |
 | LLM | GigaChat (`gigachat`) + stubs |
 | TTS / STT | SaluteSpeech REST |
-| Session storage | in-memory (planned: PostgreSQL) |
-| Prompt storage | file-based JSON (`var/prompts/`) |
+| Session storage | In memory |
+| Prompt storage | PostgreSQL 16 with SQLAlchemy and psycopg, or JSON (`var/prompts/`) |
+| Database migrations | Alembic |
 | Tests | pytest, pytest-asyncio, pytest-cov |
 | Quality | ruff (lint+format), mypy strict, pre-commit |
 | Deployment | Docker, docker-compose, nginx, certbot |
@@ -166,10 +176,13 @@ All settings are read from `.env` (see `.env.example`). The application starts e
 | `SALUTESPEECH_CA_BUNDLE` | Path to the Ministry of Digital Development root CA | `russian_trusted_root_ca.cer` |
 | `SALUTESPEECH_ENABLED` | Global TTS toggle | `true` |
 | `TTS_CACHE_DIR` | File-based audio cache directory | `var/tts` |
+| `PROMPTS_BACKEND` | Prompt storage backend (`file` or `postgres`) | `file` |
+| `PROMPTS_PATH` | Prompt JSON path in file mode | `var/prompts/templates.json` |
+| `DATABASE_URL` | PostgreSQL connection URL | In Compose, derived from `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` when empty |
 
 > GigaChat keys and admin access — see `.env.example` and `infrastructure/config.py` / `infrastructure/web/security.py`.
 
-The "Russian Trusted Root CA" certificate is required to call `*.sberbank.ru` — it lives in the repository root.
+If an integration uses the Russian Trusted Root CA, place `russian_trusted_root_ca.cer` in the project root. The Docker build includes it when the file is present.
 
 ---
 
@@ -189,7 +202,7 @@ src/
 │   ├── llm/                 # gigachat_* adapters + stub_* + prompt_store + content_render
 │   ├── tts/                 # salute_speech, null_tts, audio_cache, cache_cleaner
 │   ├── stt/                 # salute_speech, null_stt
-│   ├── persistence/         # in_memory_session_store
+│   ├── persistence/         # in-memory sessions, PostgreSQL prompts, migration CLI
 │   └── web/                 # FastAPI routes, templates, static
 │       ├── routes_api.py    # /api/*
 │       ├── routes_ui.py     # / (welcome, session)
@@ -205,6 +218,7 @@ tests/
 └── fakes/                   # test doubles
 
 deploy/                      # nginx, certbot, scripts (deploy.sh, init-letsencrypt.sh)
+alembic/                     # PostgreSQL schema migrations
 docs/                        # ARCHITECTURE, SCOPE, ROADMAP, FSM_*, DEPLOY, DECISIONS, adr/
 scripts/                     # dump.sh
 var/
@@ -217,7 +231,7 @@ Dockerfile, docker-compose.yml
 
 ### Cases and content
 
-Available cases (`src/infrastructure/content/cases/`):
+Case templates included in the repository (`src/infrastructure/content/cases/`):
 
 | case_id | Purpose |
 |---|---|
@@ -253,7 +267,7 @@ Access is protected by `require_admin` (`infrastructure/web/security.py`). Templ
 | `POST` | `/admin/prompts/{case_id}/mode/{mode_key}/restore` | Restore default mode prompt |
 | `POST` | `/admin/prompts/{case_id}/quiz/restore` | Restore default quiz prompt |
 
-`PromptStore` reads `var/prompts/templates.json` by default and supports PostgreSQL via `PROMPTS_BACKEND=postgres`. See [prompt migration and rollback](docs/PROMPT_MIGRATION.md). Defaults are defined in `infrastructure/llm/default_prompts.py`.
+The admin editor saves global and per-case prompts to the configured `PromptStore` backend. PostgreSQL stores the documents in the `prompt_documents` table as JSONB. Case materials such as dialogues, facts, and checklists are editable files. See [prompt migration and rollback](docs/PROMPT_MIGRATION.md).
 
 ---
 
@@ -277,6 +291,8 @@ Prefix — `/api`.
 ```
 
 Mapping of API command types to `application.commands.*` — in `infrastructure/web/command_mapper.py`.
+
+Session responses include `example_hints` and `practice_hints`. The `message_index` links each hint to its message in `history`. Each hint has a `technique`, `move`, and `text`.
 
 ---
 
@@ -347,6 +363,8 @@ Test structure:
 - `tests/unit/infrastructure/` — llm (avatar, checker, prompt_store, content_render), tts (cache, cleaner, null), web (routes_admin, schemas), content (cases, checklists);
 - `tests/integration/web/` — web API via `httpx.AsyncClient`.
 
+Set `AI_TUTOR_TEST_POSTGRES_URL` to a test database URL to enable the PostgreSQL prompt migration integration test. The test creates a temporary schema.
+
 Markers:
 
 | Marker | Purpose |
@@ -358,95 +376,16 @@ Markers:
 
 ### Deployment
 
-Artifacts in `deploy/` + `Dockerfile` + `docker-compose.yml`.
+The production app runs on Docker Compose with PostgreSQL 16, nginx, and Certbot. For VPS setup and TLS, see [Deployment to a VPS](docs/DEPLOY.md).
 
-- `deploy/nginx/` — reverse-proxy config (`fppzo.ru.conf`, `nginx.conf`);
-- `deploy/certbot/` — Let's Encrypt configuration;
-- `deploy/scripts/deploy.sh` — deployment;
-- `deploy/scripts/init-letsencrypt.sh` — first-time TLS certificate issuance.
+#### Updating an existing deployment
 
-Full instructions — [`docs/DEPLOY.md`](docs/DEPLOY.md).
+1. Fetch the release from `main` and check its commit. Tag the image used by the running app for rollback, then build the replacement while the service is still running.
+2. Back up `.env` and the prompt store. Use `pg_dump` for PostgreSQL. In file mode, stop the app before copying the prompt JSON to capture the latest edits. With the app stopped, copy its editable case files and product registry before replacing the container.
+3. Apply the Alembic migrations if the release changes the PostgreSQL schema. For the initial switch from JSON to PostgreSQL, import the JSON and verify that the stored documents match before enabling `PROMPTS_BACKEND=postgres`. [Prompt migration and rollback](docs/PROMPT_MIGRATION.md)
+4. Recreate the `app` container and restore the case files before starting it. Reload nginx and check the app over HTTPS and the prompts in the admin panel.
 
-#### Safe redeploy script
-
-```bash
-(
-  set -Eeuo pipefail
-  umask 077
-  cd /root/ai-tutor
-
-  exec 9>/root/ai-tutor-deploy.lock
-  flock -n 9 || { echo "Another update is running."; exit 1; }
-
-  command -v python3 >/dev/null
-  docker compose version >/dev/null
-  docker inspect ai-tutor-app >/dev/null
-
-  var_source=$(docker inspect ai-tutor-app --format '{{range .Mounts}}{{if eq .Destination "/app/var"}}{{.Source}}{{end}}{{end}}')
-  test "$var_source" = "/root/ai-tutor/var" || { echo "ERROR: unexpected /app/var mount: $var_source"; exit 1; }
-
-  backup_dir=$(mktemp -d /root/ai-tutor-backup.XXXXXXXX)
-  mkdir -p "$backup_dir/cases" "$backup_dir/var" "$backup_dir/verify"
-
-  echo "Backup: $backup_dir"
-
-  trap '
-    rc=$?
-    echo "ERROR: update interrupted, code $rc. Backup: $backup_dir"
-    echo "Check: docker compose ps -a"
-    exit "$rc"
-  ' ERR
-
-  # Stop the app before syncing
-  docker compose stop app
-
-  # Preserve current materials and prompts
-  docker cp -a ai-tutor-app:/app/src/infrastructure/content/cases/. "$backup_dir/cases/" || true
-  docker cp -a ai-tutor-app:/app/var/. "$backup_dir/var/" || true
-
-  # Sanity-check key files
-  test -f "$backup_dir/cases/products.json" || echo "Warning: products.json not found in backup"
-  test -f "$backup_dir/var/prompts/templates.json" || echo "Warning: templates.json not found in backup"
-
-  # Pull changes from the repository
-  git fetch origin feature/multi-products
-  git reset --hard FETCH_HEAD
-
-  # Build the new image
-  docker compose build app
-
-  # Create the new container WITHOUT starting it
-  docker compose up --no-start --no-deps --no-build --force-recreate app
-
-  # Restore materials into the stopped container
-  docker cp -a "$backup_dir/cases/." ai-tutor-app:/app/src/infrastructure/content/cases/ || true
-
-  # var is already bind-mounted on the host, do not overwrite
-
-  # Verify restored files before starting
-  mkdir -p "$backup_dir/verify/cases"
-  docker cp -a ai-tutor-app:/app/src/infrastructure/content/cases/. "$backup_dir/verify/cases/" || true
-
-  if [ -f "$backup_dir/cases/products.json" ] && [ -f "$backup_dir/verify/cases/products.json" ]; then
-    if ! cmp -s "$backup_dir/cases/products.json" "$backup_dir/verify/cases/products.json"; then
-      echo "ERROR: products.json does not match after restore"
-      exit 1
-    fi
-  fi
-
-  # Start the new version
-  docker compose start app
-  sleep 5
-
-  docker compose ps app
-  docker compose logs --tail=50 app
-
-  echo
-  echo "✓ New version deployed. Please verify availability and functionality."
-  echo "  Backup saved: $backup_dir"
-  echo "  Remove it after verification: rm -rf $backup_dir"
-)
-```
+Recreating the container clears active training sessions because the session store runs in memory.
 
 ---
 
@@ -460,6 +399,7 @@ Full instructions — [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | [`docs/FSM_DESIGN.md`](docs/FSM_DESIGN.md) | Full map of states, events, transitions, Mermaid |
 | [`docs/FSM_INVARIANTS.md`](docs/FSM_INVARIANTS.md) | Which event changes which context fields |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | Deployment to a VPS (Docker, nginx, TLS) |
+| [`docs/PROMPT_MIGRATION.md`](docs/PROMPT_MIGRATION.md) | Import, verify, and export prompt documents |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Architectural decisions log |
 | `docs/adr/ADR-004…012` | Specific accepted decisions |
 
@@ -470,7 +410,7 @@ Full instructions — [`docs/DEPLOY.md`](docs/DEPLOY.md).
 | Slice | Purpose | Status |
 |---|---|---|
 | 1 | In-memory FSM core | ✅ |
-| 2 | Persistence (Postgres + Alembic) | queued |
+| 2 | PostgreSQL prompt storage and Alembic | ✅ Prompts in production. Session persistence remains planned |
 | 3 | LLM stub with effects | ✅ |
 | 4 | Minimal HTTP API | ✅ |
 | 5 | Simulator UI | ✅ |
@@ -498,6 +438,7 @@ You are free to use, modify, and distribute this code, including for commercial 
 ### Содержание
 
 - [Что это](#что-это)
+- [Подсказки в режимах «Пример» и «Практика»](#подсказки-в-режимах-пример-и-практика)
 - [Текущее состояние](#текущее-состояние)
 - [Архитектура](#архитектура)
 - [Стек](#стек)
@@ -534,6 +475,14 @@ AI-наставник для обучения клиентских менедж�
 
 Тренажёр поддерживает несколько кейсов (продуктов/методик продаж) — см. [Кейсы и контент](#кейсы-и-контент).
 
+#### Подсказки в режимах «Пример» и «Практика»
+
+В реплике AI-сотрудника может появиться сворачиваемая карточка с лампочкой. В заголовке указан приём, внутри — объяснение, зачем его применили в этой реплике. При наведении на карточку или фокусе на её заголовке название техники продаж сразу появляется рядом с репликой или под ней.
+
+Отдельный клиент GigaChat получает ход разговора, факты кейса и предыдущие подсказки этого диалога. Клиент GigaChat, который пишет реплики сотрудника, получает только диалог и контекст своей роли. При повторной загрузке чата в той же сессии подсказки восстанавливаются вместе с репликами.
+
+В «Практике» тот же подсказчик разбирает последнюю реплику стажёра, пока аватар играет клиента. Справочник техник он берёт из действующего промпта разбора реплик для этого кейса. Если подсказчик распознал приём, карточка появляется под сообщением стажёра и восстанавливается вместе с историей сессии.
+
 ---
 
 ### Текущее состояние
@@ -542,9 +491,9 @@ AI-наставник для обучения клиентских менедж�
 |---|---|
 | Domain (states, events, transitions, context) | ✅ готов |
 | Application (FSMService, SessionRunner, commands, effects, ports) | ✅ готов |
-| Persistence (сессии) | ⚠️ in-memory (`InMemorySessionStore`); Postgres — в очереди |
-| Хранилище промптов | ✅ файл или PostgreSQL ([перенос](docs/PROMPT_MIGRATION.md)) |
-| LLM | ✅ GigaChat-адаптеры (avatar, answer_checker, practice_evaluator, quiz_director, stage_director) + стабы для тестов/офлайна |
+| Сессии | В памяти (`InMemorySessionStore`) |
+| Хранилище промптов | PostgreSQL на рабочем сервере, JSON по умолчанию для локальной разработки ([перенос](docs/PROMPT_MIGRATION.md)) |
+| LLM | GigaChat для диалога, оценки, обучения и подсказок EXAMPLE/PRACTICE. Стабы для основных режимов без GigaChat |
 | TTS | ✅ SaluteSpeech + `NullTTS` (фолбэк), файловый кэш аудио |
 | STT | ✅ SaluteSpeech (`/api/stt`) + Web Speech API как fallback |
 | Контент кейсов | ✅ multi-case (`dialogues.md`, `facts.md`, `checklist.json`) + эталоны `default/` |
@@ -578,7 +527,7 @@ infrastructure ──▶ application ──▶ domain
 
 **SessionRunner** — async-координатор: загружает снапшот, вызывает FSMService, исполняет эффекты (persist, LLM-вызовы через порты, TTS-синтез, кэш аудио), возвращает обогащённый результат.
 
-**Порты** (`application/ports/`): `avatar`, `answer_checker`, `practice_evaluator`, `quiz_director`, `stage_director`, `session_store`, `tts_client`, `stt_client`. Для каждого — реальный (`gigachat_*` / `salute_speech`) и тестовый (`stub_*` / `null_*`) адаптеры.
+В `application/ports/` определены порты `avatar`, `example_hint`, `answer_checker`, `practice_evaluator`, `stage_director`, `session_store`, `tts_client` и `stt_client`.
 
 Подробнее — [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -597,8 +546,9 @@ infrastructure ──▶ application ──▶ domain
 | Формы (multipart) | python-multipart |
 | LLM | GigaChat (`gigachat`) + стабы |
 | TTS / STT | SaluteSpeech REST |
-| Хранилище сессий | in-memory (план: PostgreSQL) |
-| Хранилище промптов | файловый JSON (`var/prompts/`) |
+| Хранилище сессий | В памяти |
+| Хранилище промптов | PostgreSQL 16 через SQLAlchemy и psycopg или JSON (`var/prompts/`) |
+| Миграции БД | Alembic |
 | Тесты | pytest, pytest-asyncio, pytest-cov |
 | Качество | ruff (lint+format), mypy strict, pre-commit |
 | Деплой | Docker, docker-compose, nginx, certbot |
@@ -653,10 +603,13 @@ poetry run uvicorn composition.app:create_app --factory --reload --app-dir src
 | `SALUTESPEECH_CA_BUNDLE` | Путь к корневому CA Минцифры | `russian_trusted_root_ca.cer` |
 | `SALUTESPEECH_ENABLED` | Глобальный выключатель TTS | `true` |
 | `TTS_CACHE_DIR` | Директория файлового кэша аудио | `var/tts` |
+| `PROMPTS_BACKEND` | Хранилище промптов (`file` или `postgres`) | `file` |
+| `PROMPTS_PATH` | Путь к JSON в файловом режиме | `var/prompts/templates.json` |
+| `DATABASE_URL` | URL подключения к PostgreSQL | Если пуст, Compose собирает URL из `POSTGRES_USER`, `POSTGRES_PASSWORD` и `POSTGRES_DB` |
 
 > GigaChat-ключи и admin-доступ см. в `.env.example` и `infrastructure/config.py` / `infrastructure/web/security.py`.
 
-Сертификат «Russian Trusted Root CA» нужен для обращения к `*.sberbank.ru` — лежит в корне репозитория.
+Если интеграция использует «Russian Trusted Root CA», положи `russian_trusted_root_ca.cer` в корень проекта. Docker добавит сертификат в образ при сборке, если файл есть.
 
 ---
 
@@ -676,7 +629,7 @@ src/
 │   ├── llm/                 # gigachat_* адаптеры + stub_* + prompt_store + content_render
 │   ├── tts/                 # salute_speech, null_tts, audio_cache, cache_cleaner
 │   ├── stt/                 # salute_speech, null_stt
-│   ├── persistence/         # in_memory_session_store
+│   ├── persistence/         # сессии в памяти, промпты в PostgreSQL, CLI для переноса
 │   └── web/                 # FastAPI-роуты, шаблоны, статика
 │       ├── routes_api.py    # /api/*
 │       ├── routes_ui.py     # / (welcome, session)
@@ -692,6 +645,7 @@ tests/
 └── fakes/                   # тестовые двойники
 
 deploy/                      # nginx, certbot, scripts (deploy.sh, init-letsencrypt.sh)
+alembic/                     # миграции схемы PostgreSQL
 docs/                        # ARCHITECTURE, SCOPE, ROADMAP, FSM_*, DEPLOY, DECISIONS, adr/
 scripts/                     # dump.sh
 var/
@@ -704,7 +658,7 @@ Dockerfile, docker-compose.yml
 
 ### Кейсы и контент
 
-Доступные кейсы (`src/infrastructure/content/cases/`):
+Шаблоны кейсов в репозитории (`src/infrastructure/content/cases/`):
 
 | case_id | Назначение |
 |---|---|
@@ -740,7 +694,7 @@ Dockerfile, docker-compose.yml
 | `POST` | `/admin/prompts/{case_id}/mode/{mode_key}/restore` | Восстановить промпт режима по умолчанию |
 | `POST` | `/admin/prompts/{case_id}/quiz/restore` | Восстановить промпт квиза по умолчанию |
 
-По умолчанию `PromptStore` читает `var/prompts/templates.json`. Режим `PROMPTS_BACKEND=postgres` включает PostgreSQL после [переноса и сверки промптов](docs/PROMPT_MIGRATION.md). Значения по умолчанию определены в `infrastructure/llm/default_prompts.py`.
+Админка сохраняет общие промпты и промпты отдельных кейсов через `PromptStore`. В PostgreSQL эти документы хранятся в таблице `prompt_documents` в формате JSONB. Диалоги, факты и чек-листы кейсов редактируются как файлы. См. [перенос промптов и возврат к JSON](docs/PROMPT_MIGRATION.md).
 
 ---
 
@@ -764,6 +718,8 @@ Dockerfile, docker-compose.yml
 ```
 
 Маппинг типов команд из API в `application.commands.*` — в `infrastructure/web/command_mapper.py`.
+
+Ответ сессии содержит `example_hints` и `practice_hints`. Поле `message_index` связывает подсказку с репликой в `history`, а поля `technique`, `move` и `text` содержат технику, приём и пояснение.
 
 ---
 
@@ -834,6 +790,8 @@ poetry run pytest --cov=src --cov-report=term-missing
 - `tests/unit/infrastructure/` — llm (avatar, checker, prompt_store, content_render), tts (cache, cleaner, null), web (routes_admin, схемы), content (кейсы, чек-листы);
 - `tests/integration/web/` — web API через `httpx.AsyncClient`.
 
+Для интеграционного теста переноса промптов укажи URL тестовой БД в `AI_TUTOR_TEST_POSTGRES_URL`. Тест создаёт временную схему.
+
 Маркеры:
 
 | Маркер | Назначение |
@@ -845,95 +803,16 @@ poetry run pytest --cov=src --cov-report=term-missing
 
 ### Деплой
 
-Артефакты в `deploy/` + `Dockerfile` + `docker-compose.yml`.
+Рабочий сервис запущен через Docker Compose с PostgreSQL 16, nginx и Certbot. Подготовка VPS и настройка TLS описаны в [инструкции по развёртыванию](docs/DEPLOY.md).
 
-- `deploy/nginx/` — конфиг реверс-прокси (`fppzo.ru.conf`, `nginx.conf`);
-- `deploy/certbot/` — конфигурация Let's Encrypt;
-- `deploy/scripts/deploy.sh` — деплой;
-- `deploy/scripts/init-letsencrypt.sh` — первичная выдача TLS-сертификата.
+#### Обновление развёрнутого сервиса
 
-Полная инструкция — [`docs/DEPLOY.md`](docs/DEPLOY.md).
+1. Получи релиз из `main` и проверь коммит. Сохрани тег образа запущенного приложения для отката и собери новый образ, пока сайт работает.
+2. Сделай резервную копию `.env` и хранилища промптов. Для PostgreSQL используй `pg_dump`. В файловом режиме скопируй JSON после остановки приложения, чтобы сохранить последние правки. Из остановленного контейнера скопируй редактируемые материалы кейсов и реестр продуктов.
+3. Примени миграции Alembic, если релиз меняет схему PostgreSQL. При первом переходе с JSON импортируй файл и сверь содержимое БД с оригиналом перед включением `PROMPTS_BACKEND=postgres`. [Перенос промптов и возврат к JSON](docs/PROMPT_MIGRATION.md)
+4. Пересоздай контейнер `app` и верни материалы кейсов до его запуска. Перезагрузи nginx и проверь сайт по HTTPS и промпты в админке.
 
-#### Скрипт безопасного обновления
-
-```bash
-(
-  set -Eeuo pipefail
-  umask 077
-  cd /root/ai-tutor
-
-  exec 9>/root/ai-tutor-deploy.lock
-  flock -n 9 || { echo "Другое обновление выполняется."; exit 1; }
-
-  command -v python3 >/dev/null
-  docker compose version >/dev/null
-  docker inspect ai-tutor-app >/dev/null
-
-  var_source=$(docker inspect ai-tutor-app --format '{{range .Mounts}}{{if eq .Destination "/app/var"}}{{.Source}}{{end}}{{end}}')
-  test "$var_source" = "/root/ai-tutor/var" || { echo "ОШИБКА: неожиданное подключение /app/var: $var_source"; exit 1; }
-
-  backup_dir=$(mktemp -d /root/ai-tutor-backup.XXXXXXXX)
-  mkdir -p "$backup_dir/cases" "$backup_dir/var" "$backup_dir/verify"
-
-  echo "Резервная копия: $backup_dir"
-
-  trap '
-    rc=$?
-    echo "ОШИБКА: обновление прервано, код $rc. Бэкап: $backup_dir"
-    echo "Проверьте: docker compose ps -a"
-    exit "$rc"
-  ' ERR
-
-  # Останавливаем приложение перед синхронизацией
-  docker compose stop app
-
-  # Сохраняем текущие материалы и промпты
-  docker cp -a ai-tutor-app:/app/src/infrastructure/content/cases/. "$backup_dir/cases/" || true
-  docker cp -a ai-tutor-app:/app/var/. "$backup_dir/var/" || true
-
-  # Проверяем наличие ключевых файлов
-  test -f "$backup_dir/cases/products.json" || echo "Предупреждение: products.json не найден в бэкапе"
-  test -f "$backup_dir/var/prompts/templates.json" || echo "Предупреждение: templates.json не найден в бэкапе"
-
-  # Получаем изменения из репозитория
-  git fetch origin feature/multi-products
-  git reset --hard FETCH_HEAD
-
-  # Собираем новый образ
-  docker compose build app
-
-  # Создаём новый контейнер БЕЗ запуска
-  docker compose up --no-start --no-deps --no-build --force-recreate app
-
-  # Восстанавливаем материалы в остановленный контейнер
-  docker cp -a "$backup_dir/cases/." ai-tutor-app:/app/src/infrastructure/content/cases/ || true
-
-  # var уже на хосте и подключён bind mount, не перезаписываем
-
-  # Проверяем восстановленные файлы перед запуском
-  mkdir -p "$backup_dir/verify/cases"
-  docker cp -a ai-tutor-app:/app/src/infrastructure/content/cases/. "$backup_dir/verify/cases/" || true
-
-  if [ -f "$backup_dir/cases/products.json" ] && [ -f "$backup_dir/verify/cases/products.json" ]; then
-    if ! cmp -s "$backup_dir/cases/products.json" "$backup_dir/verify/cases/products.json"; then
-      echo "ОШИБКА: products.json не совпадает после восстановления"
-      exit 1
-    fi
-  fi
-
-  # Запускаем новую версию
-  docker compose start app
-  sleep 5
-
-  docker compose ps app
-  docker compose logs --tail=50 app
-
-  echo
-  echo "✓ Новая версия развёрнута. Проверьте доступность и функциональность сервиса."
-  echo "  Бэкап сохранён: $backup_dir"
-  echo "  Удалите его после проверки: rm -rf $backup_dir"
-)
-```
+Пересоздание контейнера сбрасывает активные учебные сессии, поскольку они хранятся в памяти.
 
 ---
 
@@ -947,6 +826,7 @@ poetry run pytest --cov=src --cov-report=term-missing
 | [`docs/FSM_DESIGN.md`](docs/FSM_DESIGN.md) | Полная карта состояний, событий, переходов, Mermaid |
 | [`docs/FSM_INVARIANTS.md`](docs/FSM_INVARIANTS.md) | Какое событие какие поля контекста меняет |
 | [`docs/DEPLOY.md`](docs/DEPLOY.md) | Деплой на VPS (Docker, nginx, TLS) |
+| [`docs/PROMPT_MIGRATION.md`](docs/PROMPT_MIGRATION.md) | Импорт, сверка и экспорт документов с промптами |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Архитектурные решения (журнал) |
 | `docs/adr/ADR-004…012` | Конкретные принятые решения |
 
@@ -957,7 +837,7 @@ poetry run pytest --cov=src --cov-report=term-missing
 | Срез | Назначение | Статус |
 |---|---|---|
 | 1 | FSM-ядро в памяти | ✅ |
-| 2 | Persistence (Postgres + Alembic) | в очереди |
+| 2 | PostgreSQL и Alembic | ✅ Хранилище промптов в работе. Постоянное хранилище сессий запланировано |
 | 3 | Заглушка LLM с эффектами | ✅ |
 | 4 | Минимальный HTTP API | ✅ |
 | 5 | UI тренажёра | ✅ |

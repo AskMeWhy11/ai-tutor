@@ -1,4 +1,4 @@
-"""Отдельный GigaChat-запрос для разбора реплики в EXAMPLE."""
+"""Отдельный GigaChat-запрос для разбора реплики в EXAMPLE и PRACTICE."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import json
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from domain.states import Mode
 from domain.types import ChatMessage, ExampleHint, ExampleHintRecord
 from infrastructure.content.case_loader import load_case, resolve_case_id
 from infrastructure.content.registry import case_product_name
 from infrastructure.llm.default_prompts import (
     DEFAULT_EXAMPLE_HINT_PROMPT,
     EXAMPLE_HINT_RESPONSE_FORMAT,
+    PRACTICE_HINT_PROMPT,
 )
 
 if TYPE_CHECKING:
@@ -32,8 +34,12 @@ class GigaChatExampleHintGenerator:
         case_id: str,
         dialogue: tuple[ChatMessage, ...],
         previous_hints: tuple[ExampleHintRecord, ...],
+        mode: Mode = Mode.EXAMPLE,
     ) -> ExampleHint | None:
         from gigachat.models import Chat, Messages, MessagesRole
+
+        if mode is Mode.PRACTICE and (not dialogue or dialogue[-1].role != "user"):
+            return None
 
         case_id = resolve_case_id(case_id)
         instructions, model = DEFAULT_EXAMPLE_HINT_PROMPT, None
@@ -41,22 +47,22 @@ class GigaChatExampleHintGenerator:
             instructions, model = await asyncio.to_thread(
                 self._prompts.get_example_hint_settings, case_id
             )
-        context = json.dumps(
-            {
-                "case": case_product_name(case_id),
-                "facts": load_case(case_id).facts,
-                "dialogue": [asdict(message) for message in dialogue],
-                "previous_hints": [asdict(record) for record in previous_hints],
-            },
-            ensure_ascii=False,
-        )
+        context = {
+            "case": case_product_name(case_id),
+            "facts": load_case(case_id).facts,
+            "dialogue": [asdict(message) for message in dialogue],
+            "previous_hints": [asdict(record) for record in previous_hints],
+        }
+        if mode is Mode.PRACTICE:
+            context["technique_reference"] = instructions
+            instructions = PRACTICE_HINT_PROMPT
         payload = Chat(
             messages=[
                 Messages(
                     role=MessagesRole.SYSTEM,
                     content=f"{instructions}\n\n{EXAMPLE_HINT_RESPONSE_FORMAT}",
                 ),
-                Messages(role=MessagesRole.USER, content=context),
+                Messages(role=MessagesRole.USER, content=json.dumps(context, ensure_ascii=False)),
             ],
         )
         if model:

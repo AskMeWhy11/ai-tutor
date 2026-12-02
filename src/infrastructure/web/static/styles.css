@@ -511,6 +511,7 @@ h1, h2, h3 {
     min-width: 0;
 }
 .chat-example-turn > .chat-msg--bot { justify-self: start; }
+.chat-example-turn > .chat-msg--user { justify-self: end; }
 .example-analysis {
     margin-top: 10px;
     border-inline-start: 3px solid #9b8abd;
@@ -552,6 +553,13 @@ h1, h2, h3 {
     padding: 0 10px 9px;
     white-space: pre-line;
 }
+.example-analysis--assessment {
+    border-inline-start-color: #6a968d;
+    background: #f0f8f6;
+    color: #233f39;
+}
+.example-analysis--assessment summary { color: #2e5e55; }
+.example-analysis--assessment summary::before { display: none; }
 .example-technique-tooltip {
     visibility: hidden;
     justify-self: start;
@@ -564,7 +572,13 @@ h1, h2, h3 {
     font-size: 12px;
     overflow-wrap: anywhere;
 }
-.chat-example-turn:has(.example-analysis:hover, summary:focus-visible) .example-technique-tooltip {
+.chat-example-turn--user > .example-technique-tooltip {
+    justify-self: end;
+    margin-inline-start: 0;
+    margin-inline-end: 14px;
+}
+.chat-example-turn:has(.example-analysis:not(.example-analysis--assessment):is(:hover, :focus-within))
+    .example-technique-tooltip {
     visibility: visible;
 }
 @container tutor-chat-log (min-width: 470px) {
@@ -573,12 +587,14 @@ h1, h2, h3 {
         align-items: flex-end;
         gap: 8px;
     }
-    .chat-example-turn > .chat-msg--bot { max-width: calc(100% - 140px); }
+    .chat-example-turn--user { flex-direction: row-reverse; }
+    .chat-example-turn > .chat-msg { max-width: calc(100% - 140px); }
     .example-technique-tooltip {
         max-width: 132px;
         margin-inline-start: 0;
         margin-bottom: 36px;
     }
+    .chat-example-turn--user > .example-technique-tooltip { margin-inline-end: 0; }
 }
 
 .quick-actions {

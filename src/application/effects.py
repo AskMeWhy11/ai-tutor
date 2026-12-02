@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from domain.types import ChatRole, ExampleSalesAssessment
+
 __all__ = [
     "ClearSession",
     "Effect",
     "EmitHint",
     "EmitMessage",
+    "EmitSalesAssessment",
     "EmitText",
     "PersistSession",
     "PlayAudio",
@@ -38,11 +41,19 @@ class EmitText(Effect):
 
 @dataclass(frozen=True, slots=True)
 class EmitHint(Effect):
-    """Подсказка-обоснование к предыдущей реплике (режим EXAMPLE)."""
+    """Подсказка к реплике сотрудника в EXAMPLE или PRACTICE."""
 
     text: str
     technique: str = ""
     move: str = ""
+    message_role: ChatRole = "assistant"
+
+
+@dataclass(frozen=True, slots=True)
+class EmitSalesAssessment(Effect):
+    """Оценка применения техники продаж в предыдущей реплике EXAMPLE."""
+
+    assessment: ExampleSalesAssessment
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,6 +9,7 @@ from application.effects import (
     Effect,
     EmitHint,
     EmitMessage,
+    EmitSalesAssessment,
     EmitText,
     PersistSession,
     PlayAudio,
@@ -16,8 +17,15 @@ from application.effects import (
 from application.fsm_service import FSMResult
 from domain.context import SessionContext
 from domain.states import FSMState
+from domain.types import ExampleHintRecord
 from infrastructure.web.command_mapper import available_commands_for
-from infrastructure.web.schemas import ChatMessageOut, CtxOut, ExampleHintOut, SessionOut
+from infrastructure.web.schemas import (
+    ChatMessageOut,
+    CtxOut,
+    ExampleHintOut,
+    ExampleSalesAssessmentOut,
+    SessionOut,
+)
 
 
 def serialize_ctx(ctx: SessionContext) -> CtxOut:
@@ -38,20 +46,38 @@ def serialize_history(ctx: SessionContext) -> list[ChatMessageOut]:
     return [ChatMessageOut(role=m.role, text=m.text) for m in ctx.dialog_history]
 
 
+def _serialize_hints(records: tuple[ExampleHintRecord, ...]) -> list[ExampleHintOut]:
+    return [
+        ExampleHintOut(
+            message_index=record.message_index,
+            technique=record.hint.technique,
+            move=record.hint.move,
+            text=record.hint.text,
+        )
+        for record in records
+    ]
+
+
 def serialize_effect(effect: Effect) -> dict[str, str]:
     if isinstance(effect, EmitMessage):
         return {"type": "emit_message", "key": effect.key}
     if isinstance(effect, EmitText):
         return {"type": "emit_text", "text": effect.text}
     if isinstance(effect, EmitHint):
+        data = {"type": "emit_hint", "text": effect.text}
         if effect.technique and effect.move:
-            return {
-                "type": "emit_hint",
-                "text": effect.text,
-                "technique": effect.technique,
-                "move": effect.move,
-            }
-        return {"type": "emit_hint", "text": effect.text}
+            data.update(technique=effect.technique, move=effect.move)
+        if effect.message_role == "user":
+            data["message_role"] = effect.message_role
+        return data
+    if isinstance(effect, EmitSalesAssessment):
+        return {
+            "type": "emit_sales_assessment",
+            "verdict": effect.assessment.verdict,
+            "technique": effect.assessment.technique,
+            "move": effect.assessment.move,
+            "text": effect.assessment.text,
+        }
     if isinstance(effect, PlayAudio):
         return {"type": "play_audio", "url": effect.url, "mime": effect.mime}
     if isinstance(effect, PersistSession):
@@ -74,14 +100,17 @@ def serialize_session(
         effects=[serialize_effect(e) for e in effects],
         available_commands=available_commands_for(state),
         history=serialize_history(ctx),
-        example_hints=[
-            ExampleHintOut(
+        example_hints=_serialize_hints(ctx.example_hints),
+        practice_hints=_serialize_hints(ctx.practice_hints),
+        example_sales_assessments=[
+            ExampleSalesAssessmentOut(
                 message_index=record.message_index,
-                technique=record.hint.technique,
-                move=record.hint.move,
-                text=record.hint.text,
+                verdict=record.assessment.verdict,
+                technique=record.assessment.technique,
+                move=record.assessment.move,
+                text=record.assessment.text,
             )
-            for record in ctx.example_hints
+            for record in ctx.example_sales_assessments
         ],
     )
 

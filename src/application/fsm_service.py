@@ -53,9 +53,16 @@ _DIALOG_STATES: frozenset[FSMState] = frozenset(
 
 
 def _reset_history_if_any(ctx: SessionContext) -> SessionContext:
-    if not ctx.dialog_history and not ctx.example_hints:
+    if not (
+        ctx.dialog_history
+        or ctx.example_hints
+        or ctx.example_sales_assessments
+        or ctx.practice_hints
+    ):
         return ctx
-    return dataclasses.replace(ctx, dialog_history=(), example_hints=())
+    return dataclasses.replace(
+        ctx, dialog_history=(), example_hints=(), example_sales_assessments=(), practice_hints=()
+    )
 
 
 class FSMService:
@@ -298,10 +305,8 @@ class FSMService:
             raise ValueError(f"ScenarioDone допустима только в EXAMPLE, получено {state}")
         new_state = get_next_state(state, FSMEvent.SCENARIO_DONE)
         new_ctx = dataclasses.replace(
-            ctx,
+            _reset_history_if_any(ctx),
             completed_modes=ctx.completed_modes | {Mode.EXAMPLE},
-            dialog_history=(),
-            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 
@@ -357,11 +362,9 @@ class FSMService:
             raise ValueError(f"ZonesDone допустима только в KNOWLEDGE, получено {state}")
         new_state = get_next_state(state, FSMEvent.ZONES_DONE)
         new_ctx = dataclasses.replace(
-            ctx,
+            _reset_history_if_any(ctx),
             completed_modes=ctx.completed_modes | {Mode.KNOWLEDGE},
             weak_zones_remaining=(),
-            dialog_history=(),
-            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 
@@ -370,10 +373,8 @@ class FSMService:
             raise ValueError(f"RepeatCycle допустима только в KNOWLEDGE_DONE, получено {state}")
         new_state = get_next_state(state, FSMEvent.REPEAT_CYCLE)
         new_ctx = dataclasses.replace(
-            ctx,
+            _reset_history_if_any(ctx),
             cycle_count=ctx.cycle_count + 1,
-            dialog_history=(),
-            example_hints=(),
         )
         return FSMResult(new_state, new_ctx, (PersistSession(),))
 

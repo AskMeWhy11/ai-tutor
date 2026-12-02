@@ -64,7 +64,7 @@ _ModelSetting = Mode | Literal["example-hint"]
 _MODEL_SETTING_LABELS: dict[_ModelSetting, str] = {
     Mode.TRAINING: _MODE_LABELS[Mode.TRAINING],
     Mode.EXAMPLE: _MODE_LABELS[Mode.EXAMPLE],
-    "example-hint": "Модель для подсказок EXAMPLE",
+    "example-hint": "Модель для подсказок EXAMPLE и PRACTICE",
     Mode.PRACTICE: _MODE_LABELS[Mode.PRACTICE],
     Mode.KNOWLEDGE: _MODE_LABELS[Mode.KNOWLEDGE],
 }
@@ -451,6 +451,9 @@ def build_admin_router() -> list[APIRouter]:
         example_hint_status: str = "",
         example_hint_error: str = "",
         submitted_example_hint_prompt: str | None = None,
+        example_sales_status: str = "",
+        example_sales_error: str = "",
+        submitted_example_sales_prompt: str | None = None,
     ) -> HTMLResponse:
         store = _store(request)
         snap = store.snapshot(cid)
@@ -479,6 +482,13 @@ def build_admin_router() -> list[APIRouter]:
                 ),
                 "example_hint_status": example_hint_status,
                 "example_hint_error": example_hint_error,
+                "example_sales_prompt": (
+                    snap.example_sales_prompt
+                    if submitted_example_sales_prompt is None
+                    else submitted_example_sales_prompt
+                ),
+                "example_sales_status": example_sales_status,
+                "example_sales_error": example_sales_error,
                 "stage_directors": [
                     {
                         "key": m.value,
@@ -495,7 +505,7 @@ def build_admin_router() -> list[APIRouter]:
                 "defaults_available": defaults_available,
                 "products": _products_view(),
             },
-            status_code=422 if example_hint_error else 200,
+            status_code=422 if example_hint_error or example_sales_error else 200,
         )
 
     @router.get("/prompts", response_class=HTMLResponse)
@@ -505,6 +515,7 @@ def build_admin_router() -> list[APIRouter]:
         saved: int = 0,
         case_saved: str = "",
         example_hint_status: str = "",
+        example_sales_status: str = "",
     ) -> HTMLResponse:
         return render_prompts(
             request,
@@ -512,6 +523,7 @@ def build_admin_router() -> list[APIRouter]:
             saved=bool(saved),
             case_saved=case_saved,
             example_hint_status=example_hint_status,
+            example_sales_status=example_sales_status,
         )
 
     @router.get("/models", response_class=HTMLResponse)
@@ -624,6 +636,41 @@ def build_admin_router() -> list[APIRouter]:
         _store(request).set_example_hint_prompt(case_id, None)
         return RedirectResponse(
             url=f"/admin/prompts?case_id={case_id}&example_hint_status=restored#example-hint",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/prompts/{case_id}/example-sales-evaluator", response_class=HTMLResponse)
+    async def save_example_sales_prompt(case_id: str, request: Request) -> Response:
+        if case_id not in _allowed_cases():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown case")
+        form = await request.form()
+        value = form.get("example_sales_prompt")
+        text = value.replace("\r\n", "\n") if isinstance(value, str) else ""
+        try:
+            await run_in_threadpool(_store(request).set_example_sales_prompt, case_id, text)
+        except ValueError as exc:
+            return await run_in_threadpool(
+                render_prompts,
+                request,
+                case_id,
+                example_sales_error=str(exc),
+                submitted_example_sales_prompt=text,
+            )
+        return RedirectResponse(
+            url=f"/admin/prompts?case_id={case_id}&example_sales_status=saved#example-sales-evaluator",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/prompts/{case_id}/example-sales-evaluator/restore")
+    def restore_example_sales_prompt(case_id: str, request: Request) -> RedirectResponse:
+        if case_id not in _allowed_cases():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown case")
+        _store(request).set_example_sales_prompt(case_id, None)
+        return RedirectResponse(
+            url=(
+                f"/admin/prompts?case_id={case_id}&example_sales_status=restored"
+                "#example-sales-evaluator"
+            ),
             status_code=status.HTTP_303_SEE_OTHER,
         )
 

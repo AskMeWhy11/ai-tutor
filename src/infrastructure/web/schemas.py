@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from domain.types import SalesTechniqueVerdict
 from infrastructure.content.registry import DEFAULT_CASE_ID, available_case_ids
 
 
@@ -148,6 +149,14 @@ class ExampleHintOut(BaseModel):
     text: str
 
 
+class ExampleSalesAssessmentOut(BaseModel):
+    message_index: int
+    verdict: SalesTechniqueVerdict
+    technique: str
+    move: str
+    text: str
+
+
 class SessionOut(BaseModel):
     session_id: UUID
     state: str
@@ -156,6 +165,8 @@ class SessionOut(BaseModel):
     available_commands: list[AvailableCommand]
     history: list[ChatMessageOut] = Field(default_factory=list)
     example_hints: list[ExampleHintOut] = Field(default_factory=list)
+    practice_hints: list[ExampleHintOut] = Field(default_factory=list)
+    example_sales_assessments: list[ExampleSalesAssessmentOut] = Field(default_factory=list)
 
 
 class CreateSessionResponse(SessionOut):

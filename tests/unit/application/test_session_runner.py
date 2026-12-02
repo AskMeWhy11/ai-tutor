@@ -8,12 +8,18 @@ from uuid import uuid4
 import pytest
 
 from application.commands import ScenarioDone, SelectMode, StartSession, StartTraining, UserMessage
-from application.effects import EmitHint, EmitText, PersistSession, PlayAudio
+from application.effects import EmitHint, EmitSalesAssessment, EmitText, PersistSession, PlayAudio
 from application.fsm_service import FSMService
 from application.session_runner import SessionRunner
 from domain.context import SessionContext
-from domain.states import FSMState
-from domain.types import ChatMessage, ExampleHint, ExampleHintRecord
+from domain.states import FSMState, Mode
+from domain.types import (
+    ChatMessage,
+    ExampleHint,
+    ExampleHintRecord,
+    ExampleSalesAssessment,
+    ExampleSalesAssessmentRecord,
+)
 from tests.fakes.in_memory_session_store import InMemorySessionStore
 
 
@@ -199,58 +205,94 @@ async def test_example_hint_only_for_cc_novichok() -> None:
 
 
 @pytest.mark.asyncio
-async def test_example_hints_follow_the_dialogue_without_reaching_the_avatar() -> None:
+async def test_example_feedback_follows_the_dialogue_without_reaching_the_avatar() -> None:
     hint = ExampleHint("SPIN", "Проблемный вопрос", "Здесь сотрудник уточняет трудность.")
+    assessment = ExampleSalesAssessment(
+        "appropriate", hint.technique, hint.move, "Уместный вопрос."
+    )
 
     class Generator:
         def __init__(self) -> None:
             self.inputs: list[tuple[tuple[ChatMessage, ...], tuple[ExampleHintRecord, ...]]] = []
 
-        async def generate(self, *, case_id, dialogue, previous_hints):
+        async def generate(self, *, case_id, dialogue, previous_hints, mode):
+            assert mode is Mode.EXAMPLE
             assert case_id == "spin"
             self.inputs.append((dialogue, previous_hints))
             await asyncio.sleep(0)  # Даём второму dispatch возможность начаться параллельно.
             return hint
 
+    class Evaluator:
+        def __init__(self) -> None:
+            self.inputs: list[tuple[ChatMessage, ...]] = []
+
+        async def evaluate(self, *, case_id, dialogue):
+            assert case_id == "spin"
+            self.inputs.append(dialogue)
+            return assessment
+
     avatar = _FakeAvatar("Что мешает оплатить ремонт?")
     generator = Generator()
+    evaluator = Evaluator()
     store = InMemorySessionStore()
     sid = uuid4()
     await store.save(sid, FSMState.EXAMPLE, SessionContext(product_id="spin"))
-    runner = SessionRunner(FSMService(), store, avatar, example_hint_generator=generator)
+    runner = SessionRunner(
+        FSMService(),
+        store,
+        avatar,
+        example_hint_generator=generator,
+        example_sales_evaluator=evaluator,
+    )
 
     first, second = await asyncio.gather(
         runner.dispatch(sid, UserMessage(text="Машина сломалась.")),
         runner.dispatch(sid, UserMessage(text="До зарплаты две недели.")),
     )
 
-    assert first.effects[-1] == EmitHint(hint.text, hint.technique, hint.move)
+    assert first.effects[-2:] == (
+        EmitHint(hint.text, hint.technique, hint.move),
+        EmitSalesAssessment(assessment),
+    )
     assert generator.inputs[0] == (first.new_ctx.dialog_history, ())
     assert generator.inputs[1] == (second.new_ctx.dialog_history, (ExampleHintRecord(1, hint),))
     assert not avatar.calls[1][1].example_hints
+    assert not avatar.calls[1][1].example_sales_assessments
+    assert evaluator.inputs == [first.new_ctx.dialog_history, second.new_ctx.dialog_history]
     assert [message.role for message in avatar.calls[1][1].dialog_history] == [
-        "user", "assistant", "user",
+        "user",
+        "assistant",
+        "user",
     ]
     snapshot = await store.load(sid)
     assert snapshot is not None
     assert snapshot.ctx.example_hints == (ExampleHintRecord(1, hint), ExampleHintRecord(3, hint))
+    assert snapshot.ctx.example_sales_assessments == (
+        ExampleSalesAssessmentRecord(1, assessment),
+        ExampleSalesAssessmentRecord(3, assessment),
+    )
 
     finished = await runner.dispatch(sid, ScenarioDone())
     assert not finished.new_ctx.example_hints
+    assert not finished.new_ctx.example_sales_assessments
     assert len(generator.inputs) == 2
+    assert len(evaluator.inputs) == 2
 
 
 @pytest.mark.asyncio
 async def test_example_generator_failure_keeps_avatar_reply() -> None:
     class Generator:
-        async def generate(self, *, case_id, dialogue, previous_hints):
+        async def generate(self, *, case_id, dialogue, previous_hints, mode):
             raise RuntimeError("provider unavailable")
 
     store = InMemorySessionStore()
     sid = uuid4()
     await store.save(sid, FSMState.EXAMPLE, SessionContext(product_id="cc_novichok"))
     runner = SessionRunner(
-        FSMService(), store, _FakeAvatar("Реплика"), example_hint_generator=Generator(),
+        FSMService(),
+        store,
+        _FakeAvatar("Реплика"),
+        example_hint_generator=Generator(),
     )
 
     result = await runner.dispatch(sid, UserMessage(text="Ответ"))
@@ -258,3 +300,36 @@ async def test_example_generator_failure_keeps_avatar_reply() -> None:
     assert result.effects == (PersistSession(), EmitText("Реплика"))
     assert result.new_ctx.dialog_history[-1] == ChatMessage("assistant", "Реплика")
     assert not result.new_ctx.example_hints
+
+
+@pytest.mark.asyncio
+async def test_example_sales_evaluator_failure_keeps_the_reply_and_hint() -> None:
+    hint = ExampleHint("SPIN", "Проблемный вопрос", "Уточняет трудность.")
+
+    class Generator:
+        async def generate(self, *, case_id, dialogue, previous_hints, mode):
+            return hint
+
+    class Evaluator:
+        async def evaluate(self, *, case_id, dialogue):
+            raise RuntimeError("provider unavailable")
+
+    store = InMemorySessionStore()
+    sid = uuid4()
+    await store.save(sid, FSMState.EXAMPLE, SessionContext(product_id="spin"))
+    runner = SessionRunner(
+        FSMService(),
+        store,
+        _FakeAvatar("Реплика"),
+        example_hint_generator=Generator(),
+        example_sales_evaluator=Evaluator(),
+    )
+
+    result = await runner.dispatch(sid, UserMessage(text="Ответ"))
+
+    assert result.effects == (
+        PersistSession(),
+        EmitText("Реплика"),
+        EmitHint(hint.text, hint.technique, hint.move),
+    )
+    assert not result.new_ctx.example_sales_assessments

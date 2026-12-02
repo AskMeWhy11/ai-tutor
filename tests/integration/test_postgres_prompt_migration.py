@@ -18,7 +18,10 @@ from alembic.config import Config
 from composition.app import create_app
 from domain.states import FSMState, Mode
 from infrastructure.config import Settings, get_settings
-from infrastructure.llm.default_prompts import DEFAULT_EXAMPLE_HINT_PROMPT
+from infrastructure.llm.default_prompts import (
+    DEFAULT_EXAMPLE_HINT_PROMPT,
+    DEFAULT_EXAMPLE_SALES_PROMPT,
+)
 from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.persistence.postgres_prompts import PostgresPromptRepository, database_engine
 from infrastructure.persistence.prompt_migration import import_source, main, read_source
@@ -77,6 +80,7 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
         store = PromptStore(source, repository=repository)
         second_store = PromptStore(source, repository=repository)
         assert store.snapshot("spin").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+        assert store.snapshot("spin").example_sales_prompt == DEFAULT_EXAMPLE_SALES_PROMPT
         assert store.get_example_hint_settings("spin")[1] == "GigaChat-2"
         assert store.snapshot("spin").mode_prompts[Mode.EXAMPLE] == (
             "Кастомный пример {PRODUCT_NAME}"
@@ -108,6 +112,8 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
         hint_prompt = "Показывай только проблемные вопросы."
         hint_url = "/admin/prompts/spin/example-hint"
         hint_model_url = "/admin/models/example-hint"
+        sales_prompt = "Проверь, уместен ли следующий шаг после отказа клиента."
+        sales_url = "/admin/prompts/spin/example-sales-evaluator"
         exported = tmp_path / "exported.json"
         app = create_app(settings)
         with TestClient(app) as client:
@@ -140,6 +146,11 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
                 DEFAULT_EXAMPLE_HINT_PROMPT
             )
 
+            saved_sales = client.post(sales_url, data={"example_sales_prompt": sales_prompt})
+            assert saved_sales.status_code == 200
+            assert sales_prompt in saved_sales.text
+            assert second_store.get_example_sales_settings("spin") == (sales_prompt, hint_prompt)
+
             saved_hint_model = client.post(
                 hint_model_url, data={"case_id": "spin", "model": "GigaChat-2-Max"}
             )
@@ -153,6 +164,11 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
                 assert main(["export", "--file", str(exported)]) == 0
             get_settings.cache_clear()
 
+            assert client.post(f"{sales_url}/restore").status_code == 200
+            assert second_store.get_example_sales_settings("spin") == (
+                DEFAULT_EXAMPLE_SALES_PROMPT,
+                hint_prompt,
+            )
             restored = client.post(f"{hint_url}/restore")
             assert restored.status_code == 200
             assert second_store.get_example_hint_settings("spin") == (
@@ -171,6 +187,7 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
             assert document is not None
             assert "example_hint_model" not in document
             assert "example_hint_prompt" not in document["cases"]["spin"]
+            assert "example_sales_prompt" not in document["cases"]["spin"]
             assert document["cases"]["spin"]["custom_metadata"] == {"author": "Редактор"}
         assert source.read_bytes() == original_bytes
 
@@ -178,11 +195,16 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
             hint_prompt,
             "GigaChat-2-Max",
         )
+        assert PromptStore(exported).get_example_sales_settings("spin") == (
+            sales_prompt,
+            hint_prompt,
+        )
         # Имитация восстановления резервной копии в пустой тестовой схеме.
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM prompt_documents"))
         assert import_source(repository, read_source(exported))
         assert second_store.get_example_hint_settings("spin") == (hint_prompt, "GigaChat-2-Max")
+        assert second_store.get_example_sales_settings("spin") == (sales_prompt, hint_prompt)
     finally:
         get_settings.cache_clear()
         engine.dispose()

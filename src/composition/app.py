@@ -18,6 +18,7 @@ from application.ports.answer_checker import AnswerChecker
 from application.ports.avatar import AvatarClient
 from application.ports.customer_profile import CustomerProfileGenerator
 from application.ports.example_hint import ExampleHintGenerator
+from application.ports.example_sales_evaluator import ExampleSalesEvaluator
 from application.ports.practice_evaluator import PracticeEvaluator
 from application.ports.session_store import SessionStore
 from application.ports.stage_director import StageDirector
@@ -82,6 +83,7 @@ def create_app(
     stage_director: StageDirector | None = None,
     customer_profile_generator: CustomerProfileGenerator | None = None,
     example_hint_generator: ExampleHintGenerator | None = None,
+    example_sales_evaluator: ExampleSalesEvaluator | None = None,
 ) -> FastAPI:
     configure_logging()
     settings = settings or get_settings()
@@ -142,7 +144,6 @@ def create_app(
             example_hint_generator = GigaChatExampleHintGenerator(
                 hint_client, prompt_store=prompt_store
             )
-
     runner = SessionRunner(
         fsm=fsm,
         store=session_store,
@@ -155,6 +156,7 @@ def create_app(
         customer_profile_generator=profile_generator,
         customer_profile_store=prompt_store,
         example_hint_generator=example_hint_generator,
+        example_sales_evaluator=example_sales_evaluator,
     )
 
     app.state.settings = settings

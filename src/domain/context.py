@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from domain.constants import TRAINING_QUIZ_QUESTIONS
 from domain.states import FSMState, Mode
-from domain.types import ChatMessage, ExampleHintRecord
+from domain.types import ChatMessage, ExampleHintRecord, ExampleSalesAssessmentRecord
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,11 @@ class SessionContext:
     # Живёт отдельно от dialog_history (квиз изолирован) и сбрасывается
     # при входе в TRAINING_QUIZ.
     quiz_history: tuple[ChatMessage, ...] = field(default_factory=tuple)
+    example_sales_assessments: tuple[ExampleSalesAssessmentRecord, ...] = field(
+        default_factory=tuple
+    )
+    # Разборы реплик стажёра в PRACTICE по индексам в истории.
+    practice_hints: tuple[ExampleHintRecord, ...] = field(default_factory=tuple)
 
     @property
     def knowledge_unlocked(self) -> bool:

@@ -40,3 +40,20 @@ class ExampleHint:
 class ExampleHintRecord:
     message_index: int
     hint: ExampleHint
+
+
+SalesTechniqueVerdict = Literal["appropriate", "partly_appropriate", "inappropriate", "not_used"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExampleSalesAssessment:
+    verdict: SalesTechniqueVerdict
+    technique: str
+    move: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExampleSalesAssessmentRecord:
+    message_index: int
+    assessment: ExampleSalesAssessment

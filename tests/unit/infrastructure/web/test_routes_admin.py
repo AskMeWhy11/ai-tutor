@@ -18,7 +18,10 @@ from composition.app import create_app
 from domain.states import Mode
 from infrastructure.config import Settings
 from infrastructure.content import case_loader
-from infrastructure.llm.default_prompts import DEFAULT_EXAMPLE_HINT_PROMPT
+from infrastructure.llm.default_prompts import (
+    DEFAULT_EXAMPLE_HINT_PROMPT,
+    DEFAULT_EXAMPLE_SALES_PROMPT,
+)
 from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.web.security import ADMIN_COOKIE_NAME
 
@@ -85,8 +88,9 @@ def test_admin_post_requires_auth(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("suffix", ["", "/restore"])
-def test_example_hint_changes_require_auth(client: TestClient, suffix: str) -> None:
-    assert client.post(f"/admin/prompts/spin/example-hint{suffix}").status_code == 401
+@pytest.mark.parametrize("editor", ["example-hint", "example-sales-evaluator"])
+def test_example_prompt_changes_require_auth(client: TestClient, editor: str, suffix: str) -> None:
+    assert client.post(f"/admin/prompts/spin/{editor}{suffix}").status_code == 401
 
 
 def test_example_hint_save_and_restore_are_isolated(auth_client: TestClient) -> None:
@@ -138,6 +142,49 @@ def test_example_hint_save_and_restore_are_isolated(auth_client: TestClient) -> 
     assert snap.example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
     assert snap.mode_prompts[Mode.EXAMPLE] == "Отдельная реплика аватара"
     assert snap.system_prompt == "Текст для всех"
+
+
+def test_example_sales_editor_saves_and_resets_only_the_selected_case(
+    auth_client: TestClient,
+    settings: Settings,
+) -> None:
+    store = PromptStore(settings.prompts_file)
+    hint = "Справочник приёмов для SPIN."
+    custom = "Проверь, как сотрудник отреагировал на возражение.\nОбъясни оценку."
+    store.set_example_hint_prompt("spin", hint)
+    url = "/admin/prompts/spin/example-sales-evaluator"
+    page = auth_client.get("/admin/prompts?case_id=spin")
+    assert page.status_code == 200
+    assert DEFAULT_EXAMPLE_SALES_PROMPT in page.text
+    assert f'action="{url}#example-sales-evaluator"' in page.text
+    assert 'form="save-example-sales-evaluator"' in page.text
+
+    saved = auth_client.post(url, data={"example_sales_prompt": custom.replace("\n", "\r\n")})
+    assert saved.history[0].status_code == 303
+    assert saved.url.params["case_id"] == "spin"
+    assert saved.url.fragment == "example-sales-evaluator"
+    assert "Промпт оценщика сохранён." in saved.text
+    assert custom in saved.text
+    assert PromptStore(settings.prompts_file).get_example_sales_settings("spin") == (custom, hint)
+    assert store.snapshot("cc_novichok").example_sales_prompt == DEFAULT_EXAMPLE_SALES_PROMPT
+
+    invalid = auth_client.post(url, data={"example_sales_prompt": "  "})
+    assert invalid.status_code == 422
+    assert "Введите непустой текст промпта" in invalid.text
+    assert PromptStore(settings.prompts_file).get_example_sales_settings("spin") == (custom, hint)
+    bad_url = "/admin/prompts/missing-case/example-sales-evaluator"
+    assert auth_client.post(bad_url, data={"example_sales_prompt": custom}).status_code == 404
+    assert auth_client.post(f"{bad_url}/restore").status_code == 404
+
+    auth_client.post("/admin/prompts", data={"case_id": "spin", "mode__example": "Реплика аватара"})
+    assert PromptStore(settings.prompts_file).get_example_sales_settings("spin") == (custom, hint)
+    restored = auth_client.post(f"{url}/restore")
+    assert restored.history[0].status_code == 303
+    assert "Промпт оценщика восстановлен." in restored.text
+    snapshot = PromptStore(settings.prompts_file).snapshot("spin")
+    assert snapshot.example_sales_prompt == DEFAULT_EXAMPLE_SALES_PROMPT
+    assert snapshot.example_hint_prompt == hint
+    assert snapshot.mode_prompts[Mode.EXAMPLE] == "Реплика аватара"
 
 
 def test_admin_model_settings_require_auth(client: TestClient) -> None:
@@ -228,7 +275,7 @@ def test_admin_example_hint_model_uses_catalog_and_can_restore_inheritance(
     saved = auth_client.post(hint_url, data={"case_id": "spin", "model": "GigaChat-2-Max"})
     assert saved.history[0].status_code == 303
     assert saved.url.params["case_id"] == "spin"
-    assert "Модель для подсказок EXAMPLE сохранена." in saved.text
+    assert "Модель для подсказок EXAMPLE и PRACTICE сохранена." in saved.text
     assert 'option value="GigaChat-2-Max" selected' in saved.text
     assert auth_client.post(hint_url, data={"model": "UnknownModel"}).status_code == 422
 

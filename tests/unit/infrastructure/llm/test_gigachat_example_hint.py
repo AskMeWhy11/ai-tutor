@@ -12,6 +12,7 @@ from domain.types import ChatMessage, ExampleHint, ExampleHintRecord
 from infrastructure.llm.default_prompts import (
     DEFAULT_EXAMPLE_HINT_PROMPT,
     EXAMPLE_HINT_RESPONSE_FORMAT,
+    PRACTICE_HINT_PROMPT,
 )
 from infrastructure.llm.gigachat_avatar import GigaChatAvatar
 from infrastructure.llm.gigachat_example_hint import GigaChatExampleHintGenerator, _parse_hint
@@ -85,6 +86,44 @@ async def test_hint_reads_current_case_prompt_and_model(tmp_path: Path) -> None:
     store.set_example_hint_prompt("spin", None)
     await generator.generate(case_id="spin", dialogue=(), previous_hints=())
     assert client.payload.messages[0].content == default
+
+
+@pytest.mark.asyncio
+async def test_practice_hint_uses_example_definitions_to_analyze_the_user(tmp_path: Path) -> None:
+    class Client:
+        payload: Chat
+
+        async def achat(self, payload: Chat) -> SimpleNamespace:
+            self.payload = payload
+            raw = '{"technique":"SPIN","move":"Проблемный вопрос","text":"Выясняет затруднение."}'
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
+
+    client = Client()
+    store = PromptStore(tmp_path / "prompts.json")
+    reference = "Сотруднику соответствует роль assistant. Проблемный вопрос выявляет трудность."
+    store.set_example_hint_prompt("spin", reference)
+    generator = GigaChatExampleHintGenerator(cast("GigaChat", client), prompt_store=store)
+    opening = (ChatMessage("assistant", "Хочу найти подходящую карту."),)
+    assert (
+        await generator.generate(
+            case_id="spin", dialogue=opening, previous_hints=(), mode=Mode.PRACTICE
+        )
+        is None
+    )
+    assert not hasattr(client, "payload")
+
+    user_turn = ChatMessage("user", "Что вас не устраивает в нынешней карте?")
+    result = await generator.generate(
+        case_id="spin", dialogue=(*opening, user_turn), previous_hints=(), mode=Mode.PRACTICE
+    )
+    system, data = client.payload.messages
+    assert system.content == f"{PRACTICE_HINT_PROMPT}\n\n{EXAMPLE_HINT_RESPONSE_FORMAT}"
+    assert "последнюю реплику user" in system.content
+    assert reference not in system.content
+    context = json.loads(data.content)
+    assert context["technique_reference"] == reference
+    assert context["dialogue"][-1] == {"role": "user", "text": user_turn.text}
+    assert result == ExampleHint("SPIN", "Проблемный вопрос", "Выясняет затруднение.")
 
 
 @pytest.mark.asyncio

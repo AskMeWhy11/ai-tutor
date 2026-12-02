@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi.testclient import TestClient
 
 from composition.app import create_app
-from domain.types import ExampleHint
+from domain.types import ExampleHint, ExampleSalesAssessment
+from infrastructure.config import Settings
+from infrastructure.llm.prompt_store import PromptStore
+from infrastructure.llm.stub_avatar import StubAvatar
+from infrastructure.llm.stub_customer_profile import StubCustomerProfileGenerator
+from infrastructure.llm.stub_stage_director import StubStageDirector
 from infrastructure.persistence.in_memory_session_store import InMemorySessionStore
 from infrastructure.tts.null_tts import NullTTS
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture
@@ -60,14 +72,27 @@ def test_create_session_no_audio_with_null_tts(client: TestClient) -> None:
 
 
 @pytest.mark.integration
-def test_example_hint_is_attached_to_the_history_after_reloading() -> None:
+def test_example_feedback_is_attached_to_the_history_after_reloading() -> None:
     class Generator:
-        async def generate(self, *, case_id, dialogue, previous_hints):
+        async def generate(self, *, case_id, dialogue, previous_hints, mode):
             return ExampleHint("SPIN", "Ситуационный вопрос", "Уточняет исходную ситуацию.")
 
-    client = TestClient(create_app(tts=NullTTS(), example_hint_generator=Generator()))
+    class Evaluator:
+        async def evaluate(self, *, case_id, dialogue):
+            return ExampleSalesAssessment(
+                "appropriate", "SPIN", "Ситуационный вопрос", "Уместно в начале разговора."
+            )
+
+    client = TestClient(
+        create_app(
+            tts=NullTTS(),
+            example_hint_generator=Generator(),
+            example_sales_evaluator=Evaluator(),
+        )
+    )
     response = client.post(
-        "/api/sessions", json={"product_id": "cc_novichok", "initial_mode": "example"},
+        "/api/sessions",
+        json={"product_id": "cc_novichok", "initial_mode": "example"},
     )
     assert response.status_code == 201
     payload = response.json()
@@ -79,13 +104,89 @@ def test_example_hint_is_attached_to_the_history_after_reloading() -> None:
         "move": "Ситуационный вопрос",
         "text": "Уточняет исходную ситуацию.",
     }
+    assessment = next(e for e in payload["effects"] if e["type"] == "emit_sales_assessment")
+    assert assessment == {
+        "type": "emit_sales_assessment",
+        "verdict": "appropriate",
+        "technique": "SPIN",
+        "move": "Ситуационный вопрос",
+        "text": "Уместно в начале разговора.",
+    }
 
     reloaded = client.get(f"/api/sessions/{payload['session_id']}").json()
     assert reloaded["history"] == payload["history"]
     assert reloaded["example_hints"] == [
-        {"message_index": 0, "technique": note["technique"], "move": note["move"], "text": note["text"]},
+        {"message_index": 0, **{key: val for key, val in note.items() if key != "type"}},
+    ]
+    assert reloaded["example_sales_assessments"] == [
+        {"message_index": 0, **{key: val for key, val in assessment.items() if key != "type"}},
     ]
     assert reloaded["history"][0]["role"] == "assistant"
+
+
+@pytest.mark.integration
+def test_default_app_skips_example_evaluator_and_hints_on_practice_user_turns(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings = Settings.model_validate({"prompts_path": str(tmp_path / "prompts.json")})
+    raw = '{"technique":"SPIN","move":"Проблемный вопрос","text":"Выясняет затруднение."}'
+    message = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=raw))])
+    provider = SimpleNamespace(achat=AsyncMock(return_value=message))
+    monkeypatch.setattr("composition.app._try_build_gigachat", lambda _settings: provider)
+    client = TestClient(
+        create_app(
+            settings=settings,
+            avatar=StubAvatar(PromptStore(settings.prompts_file)),
+            tts=NullTTS(),
+            stage_director=StubStageDirector(),
+            customer_profile_generator=StubCustomerProfileGenerator(),
+        )
+    )
+    example = client.post(
+        "/api/sessions", json={"product_id": "spin", "initial_mode": "example"}
+    ).json()
+    assert example["state"] == "EXAMPLE"
+    assert [effect["type"] for effect in example["effects"]].count("emit_hint") == 1
+    assert "emit_sales_assessment" not in [effect["type"] for effect in example["effects"]]
+    assert not example["example_sales_assessments"]
+    assert provider.achat.await_count == 1
+
+    practice = client.post(
+        "/api/sessions", json={"product_id": "spin", "initial_mode": "practice"}
+    ).json()
+    assert practice["state"] == "PRACTICE"
+    assert not practice["practice_hints"]
+    assert provider.achat.await_count == 1
+    url = f"/api/sessions/{practice['session_id']}"
+    command = {"command": {"type": "user_message", "text": "Что вас не устраивает в карте?"}}
+    turn = client.post(f"{url}/commands", json=command).json()
+    assert provider.achat.await_count == 2
+    assert turn["state"] == "PRACTICE"
+    assert any(effect["type"] == "emit_text" for effect in turn["effects"])
+    assert [effect for effect in turn["effects"] if effect["type"] == "emit_hint"] == [
+        {
+            "type": "emit_hint",
+            "message_role": "user",
+            "technique": "SPIN",
+            "move": "Проблемный вопрос",
+            "text": "Выясняет затруднение.",
+        }
+    ]
+
+    reloaded = client.get(url).json()
+    assert reloaded["practice_hints"] == turn["practice_hints"]
+    index = reloaded["practice_hints"][0]["message_index"]
+    assert reloaded["history"][index] == {
+        "role": "user",
+        "text": "Что вас не устраивает в карте?",
+    }
+
+    provider.achat.side_effect = RuntimeError("provider unavailable")
+    next_turn = client.post(f"{url}/commands", json=command).json()
+    assert next_turn["practice_hints"] == reloaded["practice_hints"]
+    assert any(effect["type"] == "emit_text" for effect in next_turn["effects"])
+    assert not any(effect["type"] == "emit_hint" for effect in next_turn["effects"])
 
 
 @pytest.mark.integration

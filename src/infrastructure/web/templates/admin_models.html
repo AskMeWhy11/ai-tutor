@@ -16,32 +16,38 @@
     </header>
 
     <main class="admin">
-        {% if saved %}
-        <p class="admin-flash" role="status">Настройка для режима {{ saved }} сохранена.</p>
+        {% if saved == 'example-hint' %}
+        <p class="admin-flash" role="status">Модель для подсказок EXAMPLE сохранена.</p>
+        {% elif saved %}
+        <p class="admin-flash" role="status">Настройка для режима {{ saved|upper }} сохранена.</p>
         {% endif %}
         {% if error %}
         <p class="admin-flash admin-flash--error" role="alert">{{ error }}</p>
         {% endif %}
         <p class="admin-hint">Выбор действует для всех продуктов и применяется со следующего запроса.</p>
-        {% for mode in modes %}
-        <form method="post" action="/admin/models/{{ mode.key }}" class="admin-card">
+        {% for setting in model_settings %}
+        <form method="post" action="/admin/models/{{ setting.key }}" class="admin-card">
             <input type="hidden" name="case_id" value="{{ case_id }}">
-            <label class="admin-label" for="model-{{ mode.key }}">{{ mode.label }}</label>
+            <label class="admin-label" for="model-{{ setting.key }}">{{ setting.label }}</label>
             <div class="admin-model-field">
-                <select id="model-{{ mode.key }}" name="model">
-                    <option value="" {% if not mode.model %}selected{% endif %}>
+                <select id="model-{{ setting.key }}" name="model">
+                    <option value="" {% if not setting.model %}selected{% endif %}>
+                        {% if setting.key == 'example-hint' %}
+                        Как у режима EXAMPLE ({{ inherited_hint_model }})
+                        {% else %}
                         По умолчанию ({{ default_model }})
+                        {% endif %}
                     </option>
-                    {% if mode.model and mode.model not in models %}
-                    <option selected disabled>{{ mode.model }} · сохранённая модель</option>
+                    {% if setting.model and setting.model not in models %}
+                    <option selected disabled>{{ setting.model }} · сохранённая модель</option>
                     {% endif %}
                     {% for model, label in models.items() %}
-                    <option value="{{ model }}" {% if model == mode.model %}selected{% endif %}>
+                    <option value="{{ model }}" {% if model == setting.model %}selected{% endif %}>
                         {{ label }}
                     </option>
                     {% endfor %}
                 </select>
-                <button type="submit" class="btn btn-primary" {% if not models and not mode.model %}disabled{% endif %}>
+                <button type="submit" class="btn btn-primary" {% if not models and not setting.model %}disabled{% endif %}>
                     Сохранить
                 </button>
             </div>

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -59,6 +59,14 @@ _MODE_LABELS: dict[Mode, str] = {
     Mode.EXAMPLE: "EXAMPLE — играет роль сотрудника банка (сотрудник = клиент)",
     Mode.PRACTICE: "PRACTICE — играет роль клиента (сотрудник = продавец)",
     Mode.KNOWLEDGE: "KNOWLEDGE — наставник, прокачивает западающие зоны",
+}
+_ModelSetting = Mode | Literal["example-hint"]
+_MODEL_SETTING_LABELS: dict[_ModelSetting, str] = {
+    Mode.TRAINING: _MODE_LABELS[Mode.TRAINING],
+    Mode.EXAMPLE: _MODE_LABELS[Mode.EXAMPLE],
+    "example-hint": "Модель для подсказок EXAMPLE",
+    Mode.PRACTICE: _MODE_LABELS[Mode.PRACTICE],
+    Mode.KNOWLEDGE: _MODE_LABELS[Mode.KNOWLEDGE],
 }
 
 _MODEL_DISPLAY_NAMES = {
@@ -150,10 +158,11 @@ async def _render_models(
     models: list[str],
     *,
     error: str = "",
-    saved: Mode | None = None,
+    saved: _ModelSetting | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
-    selected = await run_in_threadpool(_store(request).get_mode_models)
+    mode_models, hint_model = await run_in_threadpool(_store(request).get_model_overrides)
+    default_model = request.app.state.settings.gigachat_model
     templates: Jinja2Templates = request.app.state.templates
     return templates.TemplateResponse(
         request,
@@ -161,13 +170,18 @@ async def _render_models(
         {
             "case_id": case_id,
             "models": {model_id: _model_label(model_id) for model_id in models},
-            "modes": [
-                {"key": mode.value, "label": _MODE_LABELS[mode], "model": selected.get(mode)}
-                for mode in Mode
+            "model_settings": [
+                {
+                    "key": key,
+                    "label": label,
+                    "model": mode_models.get(key) if isinstance(key, Mode) else hint_model,
+                }
+                for key, label in _MODEL_SETTING_LABELS.items()
             ],
-            "default_model": request.app.state.settings.gigachat_model,
+            "default_model": default_model,
+            "inherited_hint_model": mode_models.get(Mode.EXAMPLE, default_model),
             "error": error,
-            "saved": saved.value.upper() if saved else "",
+            "saved": saved,
         },
         status_code=status_code,
     )
@@ -502,15 +516,15 @@ def build_admin_router() -> list[APIRouter]:
 
     @router.get("/models", response_class=HTMLResponse)
     async def get_models(
-        request: Request, case_id: str = "", saved: Mode | None = None
+        request: Request, case_id: str = "", saved: _ModelSetting | None = None
     ) -> HTMLResponse:
         models, error = await _gigachat_models(request)
         return await _render_models(
             request, _resolve_case_id(case_id), models, error=error, saved=saved
         )
 
-    @router.post("/models/{mode}", response_class=HTMLResponse)
-    async def update_model(request: Request, mode: Mode) -> Response:
+    @router.post("/models/{setting}", response_class=HTMLResponse)
+    async def update_model(request: Request, setting: _ModelSetting) -> Response:
         form = await request.form()
         case_id = _resolve_case_id(str(form.get("case_id", "")))
         model = form.get("model")
@@ -525,9 +539,13 @@ def build_admin_router() -> list[APIRouter]:
                     status_code=503 if error else 422,
                 )
 
-        await run_in_threadpool(_store(request).set_mode_model, mode, str(model) or None)
+        store = _store(request)
+        if isinstance(setting, Mode):
+            await run_in_threadpool(store.set_mode_model, setting, str(model) or None)
+        else:
+            await run_in_threadpool(store.set_example_hint_model, str(model) or None)
         return RedirectResponse(
-            url=f"/admin/models?case_id={case_id}&saved={mode.value}", status_code=303
+            url=f"/admin/models?case_id={case_id}&saved={setting}", status_code=303
         )
 
     @router.post("/prompts")

@@ -182,6 +182,7 @@ class PromptStore:
         self._lock = threading.RLock()
         self._system_prompt: str = system_prompt_default
         self._mode_models: dict[Mode, str] = {}
+        self._example_hint_model: str | None = None
         self._templates: dict[FSMState, str] = {}
         self._cases: dict[str, _CaseBundle] = {}
         self._loaded = False
@@ -206,8 +207,12 @@ class PromptStore:
     # ----- публичный API: глобальные -----
 
     def get_mode_models(self) -> dict[Mode, str]:
+        mode_models, _ = self.get_model_overrides()
+        return mode_models
+
+    def get_model_overrides(self) -> tuple[dict[Mode, str], str | None]:
         with self._access():
-            return self._mode_models.copy()
+            return self._mode_models.copy(), self._example_hint_model
 
     def get_mode_model(self, mode: Mode, default: str | None = None) -> str | None:
         with self._access():
@@ -219,6 +224,10 @@ class PromptStore:
                 self._mode_models[mode] = model
             else:
                 self._mode_models.pop(mode, None)
+
+    def set_example_hint_model(self, model: str | None) -> None:
+        with self._access(write=True):
+            self._example_hint_model = (model or "").strip() or None
 
     def get_template(self, state: FSMState) -> str:
         with self._access():
@@ -246,12 +255,12 @@ class PromptStore:
     # ----- публичный API: per-case -----
 
     def get_example_hint_settings(self, case_id: str) -> tuple[str, str | None]:
-        """Вернуть инструкции для кейса и модель режима EXAMPLE."""
+        """Вернуть инструкции для кейса и модель подсказок с наследованием от EXAMPLE."""
         with self._access():
             bundle = self._bundle(case_id)
             return (
                 bundle.example_hint_prompt or DEFAULT_EXAMPLE_HINT_PROMPT,
-                self._mode_models.get(Mode.EXAMPLE),
+                self._example_hint_model or self._mode_models.get(Mode.EXAMPLE),
             )
 
     def set_example_hint_prompt(self, case_id: str, text: str | None) -> None:
@@ -480,6 +489,10 @@ class PromptStore:
                 model = models.get(mode.value)
                 if isinstance(model, str) and model.strip():
                     self._mode_models[mode] = model.strip()
+        hint_model = raw.get("example_hint_model")
+        self._example_hint_model = (
+            (hint_model.strip() or None) if isinstance(hint_model, str) else None
+        )
 
         # --- глобальные templates ---
         loaded_tpls = raw.get("templates", {}) or {}
@@ -688,7 +701,7 @@ class PromptStore:
                 "customer_profile": bundle.customer_profile,
                 **{key: getattr(bundle, key) for key in _SERVICE_FIELDS},
             }
-        return {
+        document = {
             **previous,
             "version": PROMPT_SCHEMA_VERSION,
             "system_prompt": self._system_prompt,
@@ -699,6 +712,11 @@ class PromptStore:
             },
             "cases": cases,
         }
+        if self._example_hint_model is None:
+            document.pop("example_hint_model", None)
+        else:
+            document["example_hint_model"] = self._example_hint_model
+        return document
 
     def _flush_unlocked(self) -> None:
         payload = self._document_unlocked()

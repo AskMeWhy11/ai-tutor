@@ -146,6 +146,9 @@ def test_admin_model_settings_require_auth(client: TestClient) -> None:
 
     assert client.get("/admin/models", follow_redirects=False).status_code == 303
     assert client.post("/admin/models/training", data={"model": "GigaChat-2"}).status_code == 401
+    assert (
+        client.post("/admin/models/example-hint", data={"model": "GigaChat-2"}).status_code == 401
+    )
     catalog.assert_not_called()
 
 
@@ -204,6 +207,43 @@ def test_admin_model_settings_use_catalog_and_persist_per_mode(
     assert save_unavailable.status_code == 503
     assert auth_client.post("/admin/models/practice", data={"model": ""}).status_code == 200
     assert PromptStore(settings.prompts_file).get_mode_models() == {Mode.TRAINING: "GigaChat-2"}
+
+
+def test_admin_example_hint_model_uses_catalog_and_can_restore_inheritance(
+    auth_client: TestClient, settings: Settings
+) -> None:
+    catalog = AsyncMock(
+        return_value=SimpleNamespace(
+            data=[SimpleNamespace(id_=model) for model in ("GigaChat-2", "GigaChat-2-Max")]
+        )
+    )
+    cast(FastAPI, auth_client.app).state.gigachat_client = SimpleNamespace(aget_models=catalog)
+    auth_client.post("/admin/models/example", data={"model": "GigaChat-2"})
+    hint_url = "/admin/models/example-hint"
+    page = auth_client.get("/admin/models")
+    assert f'action="{hint_url}"' in page.text
+    assert "Модель для подсказок EXAMPLE" in page.text
+    assert "Как у режима EXAMPLE (GigaChat-2)" in page.text
+
+    saved = auth_client.post(hint_url, data={"case_id": "spin", "model": "GigaChat-2-Max"})
+    assert saved.history[0].status_code == 303
+    assert saved.url.params["case_id"] == "spin"
+    assert "Модель для подсказок EXAMPLE сохранена." in saved.text
+    assert 'option value="GigaChat-2-Max" selected' in saved.text
+    assert auth_client.post(hint_url, data={"model": "UnknownModel"}).status_code == 422
+
+    reloaded = PromptStore(settings.prompts_file)
+    assert reloaded.get_example_hint_settings("spin")[1] == "GigaChat-2-Max"
+    assert reloaded.get_example_hint_settings("xpv")[1] == "GigaChat-2-Max"
+    assert reloaded.get_mode_model(Mode.EXAMPLE) == "GigaChat-2"
+
+    catalog.side_effect = RuntimeError("network unavailable")
+    assert auth_client.post(hint_url, data={"model": "GigaChat-2"}).status_code == 503
+    reset = auth_client.post(hint_url, data={"model": ""}, follow_redirects=False)
+    assert reset.status_code == 303
+    reloaded = PromptStore(settings.prompts_file)
+    assert reloaded.get_model_overrides() == ({Mode.EXAMPLE: "GigaChat-2"}, None)
+    assert reloaded.get_example_hint_settings("spin")[1] == "GigaChat-2"
 
 
 def test_admin_disabled_when_password_empty(tmp_path: Path) -> None:

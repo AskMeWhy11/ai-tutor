@@ -6,14 +6,17 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from domain.states import Mode
+from domain.context import SessionContext
+from domain.states import FSMState, Mode
 from domain.types import ChatMessage, ExampleHint, ExampleHintRecord
 from infrastructure.llm.default_prompts import (
     DEFAULT_EXAMPLE_HINT_PROMPT,
     EXAMPLE_HINT_RESPONSE_FORMAT,
 )
+from infrastructure.llm.gigachat_avatar import GigaChatAvatar
 from infrastructure.llm.gigachat_example_hint import GigaChatExampleHintGenerator, _parse_hint
 from infrastructure.llm.prompt_store import PromptStore
+from infrastructure.llm.stub_avatar import StubAvatar
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -82,6 +85,59 @@ async def test_hint_reads_current_case_prompt_and_model(tmp_path: Path) -> None:
     store.set_example_hint_prompt("spin", None)
     await generator.generate(case_id="spin", dialogue=(), previous_hints=())
     assert client.payload.messages[0].content == default
+
+
+@pytest.mark.asyncio
+async def test_hint_model_override_only_changes_hint_request(tmp_path: Path) -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.models: list[str | None] = []
+
+        async def achat(self, payload: Chat) -> SimpleNamespace:
+            self.models.append(payload.model)
+            return SimpleNamespace(choices=[])
+
+    store = PromptStore(tmp_path / "prompts.json")
+    client = Client()
+    sdk = cast("GigaChat", client)
+    avatar = GigaChatAvatar(
+        client=sdk, prompt_store=store, fallback=StubAvatar(store), model="GigaChat"
+    )
+    generator = GigaChatExampleHintGenerator(sdk, prompt_store=store)
+    ctx = SessionContext(product_id="spin")
+
+    store.set_mode_model(Mode.EXAMPLE, "GigaChat-2")
+    await avatar.next_message(FSMState.EXAMPLE, ctx)
+    await generator.generate(case_id="spin", dialogue=(), previous_hints=())
+
+    store.set_example_hint_model("GigaChat-2-Max")
+    await avatar.next_message(FSMState.EXAMPLE, ctx)
+    await generator.generate(case_id="spin", dialogue=(), previous_hints=())
+
+    store.set_mode_model(Mode.EXAMPLE, "GigaChat-2-Pro")
+    await avatar.next_message(FSMState.EXAMPLE, ctx)
+    await generator.generate(case_id="spin", dialogue=(), previous_hints=())
+
+    store.set_example_hint_model(None)
+    await avatar.next_message(FSMState.EXAMPLE, ctx)
+    await generator.generate(case_id="spin", dialogue=(), previous_hints=())
+
+    store.set_mode_model(Mode.EXAMPLE, None)
+    await avatar.next_message(FSMState.EXAMPLE, ctx)
+    await generator.generate(case_id="spin", dialogue=(), previous_hints=())
+
+    assert client.models == [
+        "GigaChat-2",
+        "GigaChat-2",
+        "GigaChat-2",
+        "GigaChat-2-Max",
+        "GigaChat-2-Pro",
+        "GigaChat-2-Max",
+        "GigaChat-2-Pro",
+        "GigaChat-2-Pro",
+        "GigaChat",
+        None,
+    ]
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,8 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -48,6 +50,7 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
         original = {
             "version": 10,
             "system_prompt": "Общий промпт",
+            "mode_models": {"example": "GigaChat-2"},
             "templates": {"MENU": "Меню"},
             "cases": {
                 "spin": {
@@ -74,6 +77,7 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
         store = PromptStore(source, repository=repository)
         second_store = PromptStore(source, repository=repository)
         assert store.snapshot("spin").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+        assert store.get_example_hint_settings("spin")[1] == "GigaChat-2"
         assert store.snapshot("spin").mode_prompts[Mode.EXAMPLE] == (
             "Кастомный пример {PRODUCT_NAME}"
         )
@@ -103,8 +107,15 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
         )
         hint_prompt = "Показывай только проблемные вопросы."
         hint_url = "/admin/prompts/spin/example-hint"
+        hint_model_url = "/admin/models/example-hint"
         exported = tmp_path / "exported.json"
-        with TestClient(create_app(settings)) as client:
+        app = create_app(settings)
+        with TestClient(app) as client:
+            app.state.gigachat_client = SimpleNamespace(
+                aget_models=AsyncMock(
+                    return_value=SimpleNamespace(data=[SimpleNamespace(id_="GigaChat-2-Max")])
+                )
+            )
             login = client.post(
                 "/admin/login",
                 data={"username": "test-user", "password": "test-only"},
@@ -129,6 +140,13 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
                 DEFAULT_EXAMPLE_HINT_PROMPT
             )
 
+            saved_hint_model = client.post(
+                hint_model_url, data={"case_id": "spin", "model": "GigaChat-2-Max"}
+            )
+            assert saved_hint_model.status_code == 200
+            assert second_store.get_example_hint_settings("spin") == (hint_prompt, "GigaChat-2-Max")
+            assert second_store.get_mode_model(Mode.EXAMPLE) == "GigaChat-2"
+
             with monkeypatch.context() as env:
                 env.setenv("DATABASE_URL", test_dsn)
                 get_settings.cache_clear()
@@ -137,22 +155,34 @@ def test_imported_prompts_are_read_and_edited_in_postgres(
 
             restored = client.post(f"{hint_url}/restore")
             assert restored.status_code == 200
-            assert second_store.snapshot("spin").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+            assert second_store.get_example_hint_settings("spin") == (
+                DEFAULT_EXAMPLE_HINT_PROMPT,
+                "GigaChat-2-Max",
+            )
+            assert client.post(hint_model_url, data={"model": ""}).status_code == 200
+            assert second_store.get_example_hint_settings("spin") == (
+                DEFAULT_EXAMPLE_HINT_PROMPT,
+                "GigaChat-2",
+            )
 
         assert second_store.snapshot("spin").mode_prompts[Mode.EXAMPLE] == "Версия из админки"
         with repository.transaction() as tx:
             document = tx.read()
             assert document is not None
+            assert "example_hint_model" not in document
             assert "example_hint_prompt" not in document["cases"]["spin"]
             assert document["cases"]["spin"]["custom_metadata"] == {"author": "Редактор"}
         assert source.read_bytes() == original_bytes
 
-        assert PromptStore(exported).snapshot("spin").example_hint_prompt == hint_prompt
+        assert PromptStore(exported).get_example_hint_settings("spin") == (
+            hint_prompt,
+            "GigaChat-2-Max",
+        )
         # Имитация восстановления резервной копии в пустой тестовой схеме.
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM prompt_documents"))
         assert import_source(repository, read_source(exported))
-        assert second_store.snapshot("spin").example_hint_prompt == hint_prompt
+        assert second_store.get_example_hint_settings("spin") == (hint_prompt, "GigaChat-2-Max")
     finally:
         get_settings.cache_clear()
         engine.dispose()

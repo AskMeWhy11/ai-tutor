@@ -428,17 +428,19 @@ def build_admin_router() -> list[APIRouter]:
 
         logger.info("facts.md обновлён inline для %s (%d байт)", case_id, len(body))
 
-    @router.get("/prompts", response_class=HTMLResponse)
-    def get_prompts(
+    def render_prompts(
         request: Request,
-        case_id: str = "",
-        saved: int = 0,
+        cid: str,
+        *,
+        saved: bool = False,
         case_saved: str = "",
-    ) -> Any:
+        example_hint_status: str = "",
+        example_hint_error: str = "",
+        submitted_example_hint_prompt: str | None = None,
+    ) -> HTMLResponse:
         store = _store(request)
-        cid = _resolve_case_id(case_id)
         snap = store.snapshot(cid)
-        templates = request.app.state.templates
+        templates: Jinja2Templates = request.app.state.templates
 
         defaults_available = {
             key: _has_default(cid, filename) for key, filename in _ALLOWED_FILES.items()
@@ -456,6 +458,13 @@ def build_admin_router() -> list[APIRouter]:
                 "system_prompt": snap.system_prompt,
                 "items": _build_items(snap),
                 "modes": _build_modes(snap),
+                "example_hint_prompt": (
+                    snap.example_hint_prompt
+                    if submitted_example_hint_prompt is None
+                    else submitted_example_hint_prompt
+                ),
+                "example_hint_status": example_hint_status,
+                "example_hint_error": example_hint_error,
                 "stage_directors": [
                     {
                         "key": m.value,
@@ -466,12 +475,29 @@ def build_admin_router() -> list[APIRouter]:
                 ],
                 "customer_profile_system_prompt": snap.customer_profile_system_prompt,
                 "customer_profile_user_prompt": snap.customer_profile_user_prompt,
-                "saved": bool(saved),
+                "saved": saved,
                 "case_saved": case_saved,
                 "checklist_zones": _build_checklist_view(cid),
                 "defaults_available": defaults_available,
                 "products": _products_view(),
             },
+            status_code=422 if example_hint_error else 200,
+        )
+
+    @router.get("/prompts", response_class=HTMLResponse)
+    def get_prompts(
+        request: Request,
+        case_id: str = "",
+        saved: int = 0,
+        case_saved: str = "",
+        example_hint_status: str = "",
+    ) -> HTMLResponse:
+        return render_prompts(
+            request,
+            _resolve_case_id(case_id),
+            saved=bool(saved),
+            case_saved=case_saved,
+            example_hint_status=example_hint_status,
         )
 
     @router.get("/models", response_class=HTMLResponse)
@@ -549,6 +575,38 @@ def build_admin_router() -> list[APIRouter]:
         return RedirectResponse(
             url=f"/admin/prompts?case_id={cid}&saved=1",
             status_code=303,
+        )
+
+    @router.post("/prompts/{case_id}/example-hint", response_class=HTMLResponse)
+    async def save_example_hint_prompt(case_id: str, request: Request) -> Response:
+        if case_id not in _allowed_cases():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown case")
+        form = await request.form()
+        value = form.get("example_hint_prompt")
+        text = value.replace("\r\n", "\n") if isinstance(value, str) else ""
+        try:
+            await run_in_threadpool(_store(request).set_example_hint_prompt, case_id, text)
+        except ValueError as exc:
+            return await run_in_threadpool(
+                render_prompts,
+                request,
+                case_id,
+                example_hint_error=str(exc),
+                submitted_example_hint_prompt=text,
+            )
+        return RedirectResponse(
+            url=f"/admin/prompts?case_id={case_id}&example_hint_status=saved#example-hint",
+            status_code=status.HTTP_303_SEE_OTHER,
+        )
+
+    @router.post("/prompts/{case_id}/example-hint/restore")
+    def restore_example_hint_prompt(case_id: str, request: Request) -> RedirectResponse:
+        if case_id not in _allowed_cases():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown case")
+        _store(request).set_example_hint_prompt(case_id, None)
+        return RedirectResponse(
+            url=f"/admin/prompts?case_id={case_id}&example_hint_status=restored#example-hint",
+            status_code=status.HTTP_303_SEE_OTHER,
         )
 
     # ---------- Файлы кейса: download / upload / restore ----------

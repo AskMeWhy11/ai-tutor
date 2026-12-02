@@ -4,7 +4,8 @@
 - Глобальные (общие для всех кейсов): system_prompt, templates (служебные
   реплики FSM).
 - Per-case (свои у каждого продукта): mode_prompts (TRAINING/EXAMPLE/
-  PRACTICE/KNOWLEDGE, LEARNING_CHECK — этап TRAINING), stage_director_prompts.
+  PRACTICE/KNOWLEDGE, LEARNING_CHECK — этап TRAINING), stage_director_prompts,
+  example_hint_prompt.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from domain.states import FSMState, Mode
 from infrastructure.content.registry import DEFAULT_CASE_ID, editable_case_ids
 from infrastructure.llm.content_render import LEGACY_PLACEHOLDERS, apply_profile, render_prompt
 from infrastructure.llm.default_prompts import (
+    DEFAULT_EXAMPLE_HINT_PROMPT,
     default_client_check_sales_prompt,
     default_customer_profile_system_prompt,
     default_customer_profile_user_prompt,
@@ -145,6 +147,7 @@ class PromptSnapshot:
     finish_notification_result_checklist_user_prompt: str = ""
     finish_notification_result_checklist_system_prompt: str = ""
     case_id: str = DEFAULT_CASE_ID
+    example_hint_prompt: str = DEFAULT_EXAMPLE_HINT_PROMPT
 
 
 @dataclass(slots=True)
@@ -163,6 +166,7 @@ class _CaseBundle:
     # Активный сгенерированный профиль клиента ({CLIENT_*} для PRACTICE).
     # Обновляется при каждом старте практики, переиспользуется внутри сессии.
     customer_profile: dict[str, str] | None = None
+    example_hint_prompt: str | None = None
 
 
 class PromptStore:
@@ -240,6 +244,22 @@ class PromptStore:
             return text
 
     # ----- публичный API: per-case -----
+
+    def get_example_hint_settings(self, case_id: str) -> tuple[str, str | None]:
+        """Вернуть инструкции для кейса и модель режима EXAMPLE."""
+        with self._access():
+            bundle = self._bundle(case_id)
+            return (
+                bundle.example_hint_prompt or DEFAULT_EXAMPLE_HINT_PROMPT,
+                self._mode_models.get(Mode.EXAMPLE),
+            )
+
+    def set_example_hint_prompt(self, case_id: str, text: str | None) -> None:
+        """Сохранить инструкции или удалить настройку кейса при сбросе."""
+        if text is not None and (not text.strip() or "\0" in text):
+            raise ValueError("Введите непустой текст промпта без нулевых символов.")
+        with self._access(write=True):
+            self._bundle(case_id).example_hint_prompt = text
 
     def get_mode_prompt(self, mode: Mode, case_id: str | None = None) -> str:
         with self._access():
@@ -337,6 +357,7 @@ class PromptStore:
                 templates=tpls,
                 mode_prompts=modes,
                 stage_director_prompts=dict(bundle.stage_director_prompts),
+                example_hint_prompt=bundle.example_hint_prompt or DEFAULT_EXAMPLE_HINT_PROMPT,
                 customer_profile_system_prompt=(
                     bundle.customer_profile_system_prompt
                     or default_customer_profile_system_prompt(cid)
@@ -381,7 +402,11 @@ class PromptStore:
                 self._ensure_file_loaded_unlocked()
                 yield
                 if write:
-                    self._flush_unlocked()
+                    try:
+                        self._flush_unlocked()
+                    except OSError:
+                        self._loaded = False
+                        raise
                 return
 
             with self._repository.transaction(write=write) as tx:
@@ -608,12 +633,19 @@ class PromptStore:
             if isinstance(profile_raw, dict) and profile_raw
             else None
         )
+        hint_raw = entry.get("example_hint_prompt")
+        hint_prompt = (
+            hint_raw
+            if isinstance(hint_raw, str) and hint_raw.strip() and "\0" not in hint_raw
+            else None
+        )
         return _CaseBundle(
             mode_prompts=modes,
             stage_director_prompts=sd_prompts,
             customer_profile_system_prompt=cp_sys,
             customer_profile_user_prompt=cp_user,
             customer_profile=profile,
+            example_hint_prompt=hint_prompt,
             **{key: str(entry.get(key) or "") for key in _SERVICE_FIELDS},
         )
 
@@ -639,6 +671,10 @@ class PromptStore:
             # Эти поля уже перенесены в актуальные промпты при чтении старой версии.
             existing.pop("quiz_prompt", None)
             existing.pop("stage_director_prompt", None)
+            if bundle.example_hint_prompt is None:
+                existing.pop("example_hint_prompt", None)
+            else:
+                existing["example_hint_prompt"] = bundle.example_hint_prompt
             modes = {**(existing.get("mode_prompts") or {})}
             directors = {**(existing.get("stage_director_prompts") or {})}
             modes.update({m.value: bundle.mode_prompts.get(m, "") for m in Mode})

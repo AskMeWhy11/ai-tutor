@@ -18,6 +18,7 @@ from composition.app import create_app
 from domain.states import Mode
 from infrastructure.config import Settings
 from infrastructure.content import case_loader
+from infrastructure.llm.default_prompts import DEFAULT_EXAMPLE_HINT_PROMPT
 from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.web.security import ADMIN_COOKIE_NAME
 
@@ -81,6 +82,62 @@ def test_admin_get_accepts_valid_session(auth_client: TestClient) -> None:
 def test_admin_post_requires_auth(client: TestClient) -> None:
     res = client.post("/admin/prompts", data={"system_prompt": "x"})
     assert res.status_code == 401
+
+
+@pytest.mark.parametrize("suffix", ["", "/restore"])
+def test_example_hint_changes_require_auth(client: TestClient, suffix: str) -> None:
+    assert client.post(f"/admin/prompts/spin/example-hint{suffix}").status_code == 401
+
+
+def test_example_hint_save_and_restore_are_isolated(auth_client: TestClient) -> None:
+    store: PromptStore = cast(FastAPI, auth_client.app).state.prompt_store
+    store.replace_all(
+        system_prompt="Текст для всех",
+        templates={},
+        mode_prompts={Mode.EXAMPLE: "Отдельная реплика аватара"},
+        case_id="spin",
+    )
+    url = "/admin/prompts/spin/example-hint"
+    custom = "Показывай только проблемные вопросы."
+    page = auth_client.get("/admin/prompts?case_id=spin")
+    assert page.status_code == 200
+    assert f'action="{url}#example-hint"' in page.text
+    assert 'form="save-example-hint"' in page.text
+    assert DEFAULT_EXAMPLE_HINT_PROMPT in page.text
+
+    saved = auth_client.post(url, data={"example_hint_prompt": custom})
+    assert saved.history[0].status_code == 303
+    assert saved.url.params["case_id"] == "spin"
+    assert saved.url.fragment == "example-hint"
+    assert "Промпт подсказки сохранён." in saved.text
+    assert custom in saved.text
+    assert store.snapshot("cc_novichok").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+
+    invalid = auth_client.post(url, data={"example_hint_prompt": "  "})
+    assert invalid.status_code == 422
+    assert "Введите непустой текст промпта" in invalid.text
+    assert store.snapshot("spin").example_hint_prompt == custom
+    bad_url = "/admin/prompts/missing-case/example-hint"
+    assert auth_client.post(bad_url, data={"example_hint_prompt": custom}).status_code == 404
+    assert auth_client.post(f"{bad_url}/restore").status_code == 404
+
+    auth_client.post(
+        "/admin/prompts",
+        data={
+            "case_id": "spin",
+            "system_prompt": "Текст для всех",
+            "mode__example": "Отдельная реплика аватара",
+        },
+    )
+    assert store.snapshot("spin").example_hint_prompt == custom
+
+    restored = auth_client.post(f"{url}/restore")
+    assert restored.history[0].status_code == 303
+    assert "Промпт подсказки восстановлен." in restored.text
+    snap = store.snapshot("spin")
+    assert snap.example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+    assert snap.mode_prompts[Mode.EXAMPLE] == "Отдельная реплика аватара"
+    assert snap.system_prompt == "Текст для всех"
 
 
 def test_admin_model_settings_require_auth(client: TestClient) -> None:

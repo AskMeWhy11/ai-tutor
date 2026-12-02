@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from domain.states import FSMState
+from infrastructure.llm.default_prompts import DEFAULT_EXAMPLE_HINT_PROMPT
 from infrastructure.llm.prompt_store import (
     DYNAMIC_STATES,
     EDITABLE_STATES,
@@ -53,6 +54,55 @@ def test_set_template_persists_to_disk(store_path: Path) -> None:
     # Новый экземпляр читает изменения.
     reloaded = PromptStore(path=store_path)
     assert reloaded.get_template(FSMState.MENU) == "Новое меню"
+
+
+def test_example_hint_override_survives_reload_and_can_be_removed(store_path: Path) -> None:
+    store_path.parent.mkdir(parents=True)
+    store_path.write_text(
+        json.dumps(
+            {
+                "version": 10,
+                "cases": {
+                    "spin": {"example_hint_prompt": "  "},
+                    "cc_novichok": {"example_hint_prompt": {"text": "не строка"}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = PromptStore(store_path)
+    assert store.snapshot("spin").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+    assert store.snapshot("cc_novichok").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+
+    custom = 'Разбирай только проблемные вопросы.\nПример {"technique": "SPIN"}.'
+    store.set_example_hint_prompt("spin", custom)
+    reloaded = PromptStore(store_path)
+    assert reloaded.snapshot("spin").example_hint_prompt == custom
+    assert reloaded.get_example_hint_settings("spin") == (custom, None)
+    assert reloaded.snapshot("cc_novichok").example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+
+    reloaded.set_example_hint_prompt("spin", None)
+    restored = PromptStore(store_path).snapshot("spin")
+    assert restored.example_hint_prompt == DEFAULT_EXAMPLE_HINT_PROMPT
+    document = json.loads(store_path.read_text(encoding="utf-8"))
+    assert "example_hint_prompt" not in document["cases"]["spin"]
+
+
+def test_failed_file_write_keeps_saved_example_hint(
+    store_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = PromptStore(store_path)
+    store.set_example_hint_prompt("spin", "Сохранённый промпт")
+
+    def fail_replace(_path: Path, _target: Path) -> Path:
+        raise OSError("Файл недоступен")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_replace)
+        with pytest.raises(OSError, match="Файл недоступен"):
+            store.set_example_hint_prompt("spin", None)
+
+    assert store.snapshot("spin").example_hint_prompt == "Сохранённый промпт"
 
 
 def test_set_template_rejects_dynamic_state(store_path: Path) -> None:

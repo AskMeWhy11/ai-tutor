@@ -320,6 +320,13 @@
                     onsubmit="return confirm('Восстановить промпты профиля клиента по умолчанию? Текущий текст будет перезаписан.');">
                 </form>
 
+                <form method="post" id="save-example-hint"
+                    action="/admin/prompts/{{ case_id }}/example-hint#example-hint"></form>
+                <form method="post" id="restore-example-hint"
+                    action="/admin/prompts/{{ case_id }}/example-hint/restore"
+                    onsubmit="return confirm('Восстановить промпт подсказок EXAMPLE по умолчанию? Текущий текст будет перезаписан.');">
+                </form>
+
                 {# ===== Промпты режимов / квиз ===== #}
                 <form method="post" action="/admin/prompts" class="admin-form">
                     <input type="hidden" name="case_id" value="{{ case_id }}">
@@ -349,6 +356,37 @@
                         <textarea id="mode__{{ mode.key }}" name="mode__{{ mode.key }}"
                             rows="14">{{ mode.text }}</textarea>
                     </div>
+                    {% if mode.key == "example" %}
+                    <div class="admin-card" id="example-hint">
+                        <div class="admin-row">
+                            <label class="admin-label" for="example_hint_prompt">
+                                EXAMPLE — разбор реплики и подсказка о приёме продаж
+                            </label>
+                            <div class="admin-row-actions">
+                                <button type="submit" form="save-example-hint" class="btn btn-primary">
+                                    Сохранить промпт подсказки</button>
+                                <button type="submit" form="restore-example-hint" class="btn btn-warn">
+                                    Восстановить по умолчанию</button>
+                            </div>
+                        </div>
+                        {% if example_hint_error %}
+                        <p class="admin-flash admin-flash--error" role="alert">{{ example_hint_error }}</p>
+                        {% elif example_hint_status == "saved" %}
+                        <p class="admin-flash" role="status">Промпт подсказки сохранён.</p>
+                        {% elif example_hint_status == "restored" %}
+                        <p class="admin-flash" role="status">Промпт подсказки восстановлен.</p>
+                        {% endif %}
+                        <p class="admin-hint" id="example-hint-format">
+                            Инструкции действуют для выбранного кейса. GigaChat получает фактологию,
+                            диалог и предыдущие разборы. Формат ответа фиксирован: JSON со строками
+                            <code>technique</code>, <code>move</code>, <code>text</code> или
+                            <code>null</code>, если в реплике нет приёма для разбора.
+                        </p>
+                        <textarea id="example_hint_prompt" name="example_hint_prompt" rows="10"
+                            form="save-example-hint" aria-describedby="example-hint-format"
+                            required>{{ example_hint_prompt }}</textarea>
+                    </div>
+                    {% endif %}
                     {% endfor %}
 
 

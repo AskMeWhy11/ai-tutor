@@ -3,6 +3,7 @@
 
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>AI Tutor — Админка промптов</title>
     <link rel="stylesheet" href="/static/styles.css">
     <link rel="stylesheet" href="/static/admin.css">
@@ -25,9 +26,9 @@
             <noscript><button type="submit" class="btn">Открыть</button></noscript>
         </form>
 
-        <div class="admin-export-row">
+        <div class="admin-toolbar">
             <a class="btn" href="/admin/models?case_id={{ case_id }}">Модели GigaChat</a>
-            <a class="btn btn-export" href="/admin/case/{{ case_id }}/export/prompts" download>
+            <a class="btn" href="/admin/case/{{ case_id }}/export/prompts" download>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -36,7 +37,7 @@
                 </svg>
                 Экспорт prompts.yaml
             </a>
-            <a class="btn btn-export" href="/admin/case/{{ case_id }}/export/variables" download>
+            <a class="btn" href="/admin/case/{{ case_id }}/export/variables" download>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>

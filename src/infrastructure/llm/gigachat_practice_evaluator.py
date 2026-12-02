@@ -15,12 +15,15 @@ import re
 from typing import TYPE_CHECKING
 
 from application.ports.practice_evaluator import PracticeEvaluator
+from domain.states import Mode
 from domain.types import ZONE_ORDER, ChatMessage, Zone
 from infrastructure.content.case_loader import load_case, resolve_case_id
 from infrastructure.content.checklists.cc_novichok import CHECKLIST, zone_label
 
 if TYPE_CHECKING:
     from gigachat import GigaChat
+
+    from infrastructure.llm.prompt_store import PromptStore
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +57,13 @@ class GigaChatPracticeEvaluator(PracticeEvaluator):
         client: GigaChat,
         fallback: PracticeEvaluator,
         model: str | None = None,
+        *,
+        prompt_store: PromptStore | None = None,
     ) -> None:
         self._client = client
         self._fallback = fallback
         self._model = model
+        self._prompts = prompt_store
 
     async def evaluate(
         self,
@@ -108,8 +114,11 @@ class GigaChatPracticeEvaluator(PracticeEvaluator):
         payload = Chat(
             messages=[Messages(role=role_map[role], content=content) for role, content in messages],
         )
-        if self._model:
-            payload.model = self._model
+        model = self._model
+        if self._prompts is not None:
+            model = self._prompts.get_mode_model(Mode.PRACTICE, model)
+        if model:
+            payload.model = model
         resp = await self._client.achat(payload)
         choices = getattr(resp, "choices", None) or []
         if not choices:

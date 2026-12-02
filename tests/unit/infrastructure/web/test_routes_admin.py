@@ -6,14 +6,19 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from composition.app import create_app
 from domain.states import Mode
 from infrastructure.config import Settings
 from infrastructure.content import case_loader
+from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.web.security import ADMIN_COOKIE_NAME
 
 
@@ -76,6 +81,63 @@ def test_admin_get_accepts_valid_session(auth_client: TestClient) -> None:
 def test_admin_post_requires_auth(client: TestClient) -> None:
     res = client.post("/admin/prompts", data={"system_prompt": "x"})
     assert res.status_code == 401
+
+
+def test_admin_model_settings_require_auth(client: TestClient) -> None:
+    catalog = AsyncMock()
+    cast(FastAPI, client.app).state.gigachat_client = SimpleNamespace(aget_models=catalog)
+
+    assert client.get("/admin/models", follow_redirects=False).status_code == 303
+    assert client.post("/admin/models/training", data={"model": "GigaChat-2"}).status_code == 401
+    catalog.assert_not_called()
+
+
+def test_admin_model_settings_use_catalog_and_persist_per_mode(
+    auth_client: TestClient, settings: Settings
+) -> None:
+    model_ids = ("GigaChat-2", "GigaChat-2-Max", "Embeddings", "GigaEmbeddings-3B-2025-09")
+    catalog = AsyncMock(
+        return_value=SimpleNamespace(data=[SimpleNamespace(id_=name) for name in model_ids])
+    )
+    cast(FastAPI, auth_client.app).state.gigachat_client = SimpleNamespace(aget_models=catalog)
+
+    prompts = auth_client.get("/admin/prompts?case_id=xpv")
+    assert 'href="/admin/models?case_id=xpv"' in prompts.text
+    page = auth_client.get("/admin/models?case_id=xpv")
+    assert page.status_code == 200
+    catalog.assert_awaited_once()
+    assert f"По умолчанию ({settings.gigachat_model})" in page.text
+    assert 'value="GigaChat-2-Max"' in page.text
+    assert 'value="Embeddings"' not in page.text
+    assert 'value="GigaEmbeddings-3B-2025-09"' not in page.text
+    assert all(f'action="/admin/models/{mode.value}"' in page.text for mode in Mode)
+
+    for mode, model in ((Mode.TRAINING, "GigaChat-2"), (Mode.PRACTICE, "GigaChat-2-Max")):
+        saved = auth_client.post(
+            f"/admin/models/{mode.value}", data={"case_id": "xpv", "model": model}
+        )
+        assert saved.status_code == 200
+        assert f'option value="{model}" selected' in saved.text
+        assert saved.url.params["case_id"] == "xpv"
+
+    for invalid in ("UnknownModel", "Embeddings"):
+        response = auth_client.post("/admin/models/practice", data={"model": invalid})
+        assert response.status_code == 422
+
+    assert PromptStore(settings.prompts_file).get_mode_models() == {
+        Mode.TRAINING: "GigaChat-2",
+        Mode.PRACTICE: "GigaChat-2-Max",
+    }
+
+    catalog.side_effect = RuntimeError("network unavailable")
+    unavailable = auth_client.get("/admin/models")
+    assert unavailable.status_code == 200
+    assert "Не удалось загрузить список моделей GigaChat" in unavailable.text
+    assert "GigaChat-2-Max · сохранённая модель" in unavailable.text
+    save_unavailable = auth_client.post("/admin/models/practice", data={"model": "GigaChat-2"})
+    assert save_unavailable.status_code == 503
+    assert auth_client.post("/admin/models/practice", data={"model": ""}).status_code == 200
+    assert PromptStore(settings.prompts_file).get_mode_models() == {Mode.TRAINING: "GigaChat-2"}
 
 
 def test_admin_disabled_when_password_empty(tmp_path: Path) -> None:
@@ -426,8 +488,6 @@ def test_prompts_post_isolated_per_case(
     auth_client: TestClient,
     settings: Settings,
 ) -> None:
-    from infrastructure.llm.prompt_store import PromptStore
-
     store = PromptStore(settings.prompts_file)
     base = store.snapshot("xpv")
     form: dict[str, str] = {

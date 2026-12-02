@@ -177,6 +177,7 @@ class PromptStore:
         self._repository = repository
         self._lock = threading.RLock()
         self._system_prompt: str = system_prompt_default
+        self._mode_models: dict[Mode, str] = {}
         self._templates: dict[FSMState, str] = {}
         self._cases: dict[str, _CaseBundle] = {}
         self._loaded = False
@@ -199,6 +200,21 @@ class PromptStore:
         return bundle
 
     # ----- публичный API: глобальные -----
+
+    def get_mode_models(self) -> dict[Mode, str]:
+        with self._access():
+            return self._mode_models.copy()
+
+    def get_mode_model(self, mode: Mode, default: str | None = None) -> str | None:
+        with self._access():
+            return self._mode_models.get(mode, default)
+
+    def set_mode_model(self, mode: Mode, model: str | None) -> None:
+        with self._access(write=True):
+            if model:
+                self._mode_models[mode] = model
+            else:
+                self._mode_models.pop(mode, None)
 
     def get_template(self, state: FSMState) -> str:
         with self._access():
@@ -432,6 +448,13 @@ class PromptStore:
         )
 
         self._system_prompt = str(raw.get("system_prompt", ""))
+        models = raw.get("mode_models")
+        self._mode_models = {}
+        if isinstance(models, dict):
+            for mode in Mode:
+                model = models.get(mode.value)
+                if isinstance(model, str) and model.strip():
+                    self._mode_models[mode] = model.strip()
 
         # --- глобальные templates ---
         loaded_tpls = raw.get("templates", {}) or {}
@@ -633,6 +656,7 @@ class PromptStore:
             **previous,
             "version": PROMPT_SCHEMA_VERSION,
             "system_prompt": self._system_prompt,
+            "mode_models": {mode.value: model for mode, model in self._mode_models.items()},
             "templates": {
                 **(previous.get("templates") or {}),
                 **{s.value: self._templates.get(s, "") for s in EDITABLE_STATES},

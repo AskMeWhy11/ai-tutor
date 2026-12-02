@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
+from fastapi.templating import Jinja2Templates
 
 from domain.states import FSMState, Mode
 from domain.types import ZONE_ORDER
@@ -40,6 +48,9 @@ from infrastructure.web.security import (
     issue_token,
     require_admin,
 )
+
+if TYPE_CHECKING:
+    from gigachat import GigaChat
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +113,51 @@ def _store(request: Request) -> PromptStore:
     if store is None:
         raise HTTPException(status_code=500, detail="PromptStore is not configured")
     return store
+
+
+async def _gigachat_models(request: Request) -> tuple[list[str], str]:
+    client: GigaChat | None = request.app.state.gigachat_client
+    if client is None:
+        return [], "Подключение к GigaChat не настроено."
+
+    try:
+        catalog = await client.aget_models()
+    except Exception as exc:
+        logger.warning("Не удалось получить список моделей GigaChat (%s)", type(exc).__name__)
+        return [], "Не удалось загрузить список моделей GigaChat. Обновите страницу для повтора."
+
+    # SDK 0.2.1 exposes model IDs, but omits the model type from the REST response.
+    models = sorted({item.id_ for item in catalog.data if item.id_.lower().startswith("gigachat")})
+    return models, "" if models else "GigaChat не вернул доступных моделей для диалога."
+
+
+async def _render_models(
+    request: Request,
+    case_id: str,
+    models: list[str],
+    *,
+    error: str = "",
+    saved: Mode | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    selected = await run_in_threadpool(_store(request).get_mode_models)
+    templates: Jinja2Templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request,
+        "admin_models.html",
+        {
+            "case_id": case_id,
+            "models": models,
+            "modes": [
+                {"key": mode.value, "label": _MODE_LABELS[mode], "model": selected.get(mode)}
+                for mode in Mode
+            ],
+            "default_model": request.app.state.settings.gigachat_model,
+            "error": error,
+            "saved": saved.value.upper() if saved else "",
+        },
+        status_code=status_code,
+    )
 
 
 def _build_items(snap: Any) -> list[dict[str, Any]]:
@@ -403,6 +459,36 @@ def build_admin_router() -> list[APIRouter]:
                 "defaults_available": defaults_available,
                 "products": _products_view(),
             },
+        )
+
+    @router.get("/models", response_class=HTMLResponse)
+    async def get_models(
+        request: Request, case_id: str = "", saved: Mode | None = None
+    ) -> HTMLResponse:
+        models, error = await _gigachat_models(request)
+        return await _render_models(
+            request, _resolve_case_id(case_id), models, error=error, saved=saved
+        )
+
+    @router.post("/models/{mode}", response_class=HTMLResponse)
+    async def update_model(request: Request, mode: Mode) -> Response:
+        form = await request.form()
+        case_id = _resolve_case_id(str(form.get("case_id", "")))
+        model = form.get("model")
+        if not isinstance(model, str) or model:
+            models, error = await _gigachat_models(request)
+            if model not in models:
+                return await _render_models(
+                    request,
+                    case_id,
+                    models,
+                    error=error or "Выберите модель из списка или верните модель по умолчанию.",
+                    status_code=503 if error else 422,
+                )
+
+        await run_in_threadpool(_store(request).set_mode_model, mode, str(model) or None)
+        return RedirectResponse(
+            url=f"/admin/models?case_id={case_id}&saved={mode.value}", status_code=303
         )
 
     @router.post("/prompts")

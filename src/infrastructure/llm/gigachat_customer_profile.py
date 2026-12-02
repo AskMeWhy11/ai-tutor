@@ -12,6 +12,7 @@ import re
 from typing import TYPE_CHECKING
 
 from application.ports.customer_profile import CustomerProfile, CustomerProfileGenerator
+from domain.states import Mode
 from infrastructure.llm.prompt_store import PromptStore
 
 if TYPE_CHECKING:
@@ -59,8 +60,9 @@ class GigaChatCustomerProfileGenerator:
         payload = Chat(
             messages=[Messages(role=role_map[role], content=content) for role, content in messages],
         )
-        if self._model:
-            payload.model = self._model
+        model = self._prompt_store.get_mode_model(Mode.PRACTICE, self._model)
+        if model:
+            payload.model = model
         resp = await self._client.achat(payload)
         choices = getattr(resp, "choices", None) or []
         if not choices:

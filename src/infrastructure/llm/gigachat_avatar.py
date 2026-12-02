@@ -147,7 +147,7 @@ class GigaChatAvatar:
                 messages.append((role, msg.text))
 
         try:
-            text = await self._chat(messages)
+            text = await self._chat(messages, mode=mode)
         except Exception:
             logger.exception("GigaChat call failed for mode=%s, fallback to stub", mode)
             return await self._fallback.next_message(state, ctx)
@@ -233,7 +233,7 @@ class GigaChatAvatar:
     # Низкоуровневый вызов
     # ------------------------------------------------------------------
 
-    async def _chat(self, messages: list[tuple[str, str]]) -> str:
+    async def _chat(self, messages: list[tuple[str, str]], *, mode: Mode | None = None) -> str:
         from gigachat.models import Chat, Messages, MessagesRole
 
         def _role(name: str) -> Any:
@@ -245,8 +245,9 @@ class GigaChatAvatar:
         payload = Chat(
             messages=[Messages(role=_role(role), content=content) for role, content in messages],
         )
-        if self._model:
-            payload.model = self._model
+        model = self._prompts.get_mode_model(mode, self._model) if mode else self._model
+        if model:
+            payload.model = model
 
         resp = await self._client.achat(payload)
         choices = getattr(resp, "choices", None) or []

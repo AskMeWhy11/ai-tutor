@@ -22,6 +22,11 @@
     color: #1f6f3a;
     border: 1px solid #b9dfc4;
 }
+.admin-flash--error {
+    background: #fff4e5;
+    color: #854d0e;
+    border-color: #efc786;
+}
 .admin-hint {
     margin: 4px 0 10px;
     color: var(--fg-muted);
@@ -356,7 +361,20 @@
     text-transform: none;
     letter-spacing: normal;
 }
-.admin-case-switch select {
+.admin-model-field {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 8px;
+}
+.admin-model-field select {
+    flex: 1 1 220px;
+    min-width: 0;
+    max-width: 100%;
+}
+.admin-case-switch select,
+.admin-model-field select {
     appearance: none;
     -webkit-appearance: none;
     font-family: inherit;
@@ -371,13 +389,17 @@
     background-repeat: no-repeat;
     background-position: right 14px center;
     cursor: pointer;
-    min-width: 240px;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.admin-case-switch select:hover {
+.admin-case-switch select {
+    min-width: 240px;
+}
+.admin-case-switch select:hover,
+.admin-model-field select:hover {
     border-color: var(--brand);
 }
-.admin-case-switch select:focus {
+.admin-case-switch select:focus,
+.admin-model-field select:focus {
     outline: none;
     border-color: var(--brand);
     box-shadow: 0 0 0 3px rgba(124, 77, 255, 0.15);

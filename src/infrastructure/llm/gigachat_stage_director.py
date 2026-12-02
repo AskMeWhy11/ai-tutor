@@ -177,9 +177,8 @@ class GigaChatStageDirector(StageDirector):
             )
             return StageDecision(False, "continue", "теория ещё не рассказана целиком")
 
-        system_prompt = self._prompts.get_stage_director_prompt(
-            _STATE_TO_MODE[state], ctx.product_id
-        ).strip()
+        mode = _STATE_TO_MODE[state]
+        system_prompt = self._prompts.get_stage_director_prompt(mode, ctx.product_id).strip()
         if not system_prompt:
             logger.info("stage_director_prompt пуст — fallback на stub")
             return await self._fallback.decide(state=state, ctx=ctx)
@@ -199,7 +198,8 @@ class GigaChatStageDirector(StageDirector):
                 [
                     ("system", system_prompt),
                     ("user", user_msg),
-                ]
+                ],
+                mode=mode,
             )
         except Exception:
             logger.exception("LLM stage director failed, fallback")
@@ -229,7 +229,7 @@ class GigaChatStageDirector(StageDirector):
         reason = str(parsed.get("reason") or "").strip()
         return StageDecision(done=done, outcome=outcome_raw, reason=reason)  # type: ignore[arg-type]
 
-    async def _chat(self, messages: list[tuple[str, str]]) -> str:
+    async def _chat(self, messages: list[tuple[str, str]], *, mode: Mode) -> str:
         from gigachat.models import Chat, Messages, MessagesRole
 
         role_map = {
@@ -239,8 +239,9 @@ class GigaChatStageDirector(StageDirector):
         payload = Chat(
             messages=[Messages(role=role_map[role], content=content) for role, content in messages],
         )
-        if self._model:
-            payload.model = self._model
+        model = self._prompts.get_mode_model(mode, self._model)
+        if model:
+            payload.model = model
         resp = await self._client.achat(payload)
         choices = getattr(resp, "choices", None) or []
         if not choices:

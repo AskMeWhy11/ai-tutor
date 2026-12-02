@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from domain.context import SessionContext
-from domain.states import FSMState
+from domain.states import FSMState, Mode
 from infrastructure.llm.prompt_store import PromptStore
 from infrastructure.llm.stub_avatar import StubAvatar
 
@@ -97,6 +97,43 @@ async def test_returns_llm_text_when_call_succeeds(prompt_store: PromptStore) ->
     text = await avatar.next_message(FSMState.WELCOME, SessionContext())
     assert text == "Перефразированный текст."
     assert client.calls, "ожидался вызов GigaChat"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "mode"),
+    [
+        (FSMState.TRAINING, Mode.TRAINING),
+        (FSMState.TRAINING_QUIZ, Mode.TRAINING),
+        (FSMState.EXAMPLE, Mode.EXAMPLE),
+        (FSMState.PRACTICE, Mode.PRACTICE),
+        (FSMState.KNOWLEDGE, Mode.KNOWLEDGE),
+    ],
+)
+async def test_avatar_reads_mode_model_on_each_request(
+    prompt_store: PromptStore, state: FSMState, mode: Mode
+) -> None:
+    from infrastructure.llm.gigachat_avatar import GigaChatAvatar
+
+    client = _ClientOk("Вопрос по продукту.")
+    avatar = GigaChatAvatar(
+        client=client,  # type: ignore[arg-type]
+        prompt_store=prompt_store,
+        fallback=StubAvatar(prompt_store),
+        model="GigaChat-2-Pro",
+    )
+    ctx = SessionContext(product_id="cc_novichok")
+    await avatar.next_message(state, ctx)
+    prompt_store.set_mode_model(mode, "GigaChat-2-Max")
+    await avatar.next_message(state, ctx)
+    prompt_store.set_mode_model(mode, None)
+    await avatar.next_message(state, ctx)
+
+    assert [payload.model for payload in client.calls] == [
+        "GigaChat-2-Pro",
+        "GigaChat-2-Max",
+        "GigaChat-2-Pro",
+    ]
 
 
 @pytest.mark.asyncio

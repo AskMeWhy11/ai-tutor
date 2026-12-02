@@ -128,8 +128,10 @@ def create_app(
     tts_client = tts or _build_tts(settings)
     stt_client = stt or _build_stt(settings)
 
-    checker = answer_checker or _build_answer_checker(settings, gigachat_client)
-    evaluator = practice_evaluator or _build_practice_evaluator(settings, gigachat_client)
+    checker = answer_checker or _build_answer_checker(settings, prompt_store, gigachat_client)
+    evaluator = practice_evaluator or _build_practice_evaluator(
+        settings, prompt_store, gigachat_client
+    )
     stage = stage_director or _build_stage_director(settings, prompt_store, gigachat_client)
     profile_generator = customer_profile_generator or _build_customer_profile_generator(
         settings, prompt_store, gigachat_client
@@ -137,7 +139,9 @@ def create_app(
     if example_hint_generator is None and gigachat_client is not None:
         hint_client = _try_build_gigachat(settings)
         if hint_client is not None:
-            example_hint_generator = GigaChatExampleHintGenerator(hint_client)
+            example_hint_generator = GigaChatExampleHintGenerator(
+                hint_client, prompt_store=prompt_store
+            )
 
     runner = SessionRunner(
         fsm=fsm,
@@ -158,6 +162,7 @@ def create_app(
     app.state.runner = runner
     app.state.audio_cache = audio_cache
     app.state.prompt_store = prompt_store
+    app.state.gigachat_client = gigachat_client
     app.state.customer_profile_generator = profile_generator
     app.state.stt = stt_client
     app.state.templates = Jinja2Templates(directory=_TEMPLATES_DIR)
@@ -229,7 +234,9 @@ def _build_avatar(
     )
 
 
-def _build_answer_checker(settings: Settings, client: GigaChat | None) -> AnswerChecker:
+def _build_answer_checker(
+    settings: Settings, prompt_store: PromptStore, client: GigaChat | None
+) -> AnswerChecker:
     stub = StubAnswerChecker()
     if client is None:
         return stub
@@ -238,10 +245,14 @@ def _build_answer_checker(settings: Settings, client: GigaChat | None) -> Answer
     except Exception:
         logger.exception("GigaChatAnswerChecker import failed — fallback на stub")
         return stub
-    return GigaChatAnswerChecker(client=client, fallback=stub, model=settings.gigachat_model)
+    return GigaChatAnswerChecker(
+        client=client, fallback=stub, model=settings.gigachat_model, prompt_store=prompt_store
+    )
 
 
-def _build_practice_evaluator(settings: Settings, client: GigaChat | None) -> PracticeEvaluator:
+def _build_practice_evaluator(
+    settings: Settings, prompt_store: PromptStore, client: GigaChat | None
+) -> PracticeEvaluator:
     stub = StubPracticeEvaluator()
     if client is None:
         return stub
@@ -252,7 +263,9 @@ def _build_practice_evaluator(settings: Settings, client: GigaChat | None) -> Pr
     except Exception:
         logger.exception("GigaChatPracticeEvaluator import failed — fallback на stub")
         return stub
-    return GigaChatPracticeEvaluator(client=client, fallback=stub, model=settings.gigachat_model)
+    return GigaChatPracticeEvaluator(
+        client=client, fallback=stub, model=settings.gigachat_model, prompt_store=prompt_store
+    )
 
 
 def _build_stage_director(

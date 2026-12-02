@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,8 +17,13 @@ from domain.states import Mode
 from infrastructure.content import registry
 from infrastructure.content.registry import DEFAULT_CASE_ID
 from infrastructure.llm.content_render import PROFILE_DEFAULTS, apply_profile
+from infrastructure.llm.gigachat_customer_profile import GigaChatCustomerProfileGenerator
 from infrastructure.llm.prompt_store import PromptStore
+from infrastructure.llm.stub_customer_profile import StubCustomerProfileGenerator
 from infrastructure.llm.yaml_export import export_prompts_yaml, export_variables_yaml
+
+if TYPE_CHECKING:
+    from gigachat import GigaChat
 
 pytestmark = pytest.mark.unit
 
@@ -63,6 +72,24 @@ def test_customer_profile_persisted(tmp_path: Path) -> None:
     reloaded = PromptStore(path)
     assert reloaded.get_customer_profile("xpv") == _PROFILE.as_placeholders()
     assert reloaded.get_customer_profile(DEFAULT_CASE_ID) is None
+
+
+async def test_customer_profile_uses_practice_model(tmp_path: Path) -> None:
+    store = PromptStore(tmp_path / "prompts.json")
+    store.set_mode_model(Mode.PRACTICE, "GigaChat-2-Max")
+    response = SimpleNamespace(message=SimpleNamespace(content=json.dumps(asdict(_PROFILE))))
+    chat = AsyncMock(return_value=SimpleNamespace(choices=[response]))
+    generator = GigaChatCustomerProfileGenerator(
+        client=cast("GigaChat", SimpleNamespace(achat=chat)),
+        prompt_store=store,
+        fallback=StubCustomerProfileGenerator(),
+        model="GigaChat-2-Pro",
+    )
+
+    assert await generator.generate(case_id=DEFAULT_CASE_ID) == _PROFILE
+    chat.assert_awaited_once()
+    assert chat.await_args is not None
+    assert chat.await_args.args[0].model == "GigaChat-2-Max"
 
 
 # ---------- session_runner: генерация на старте практики ----------

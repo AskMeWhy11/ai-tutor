@@ -6,12 +6,15 @@ import json
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from domain.states import Mode
 from domain.types import ChatMessage, ExampleHint, ExampleHintRecord
 from infrastructure.content.case_loader import load_case, resolve_case_id
 from infrastructure.content.registry import case_product_name
 
 if TYPE_CHECKING:
     from gigachat import GigaChat
+
+    from infrastructure.llm.prompt_store import PromptStore
 
 
 EXAMPLE_HINT_SYSTEM_PROMPT = """\
@@ -30,8 +33,9 @@ move (название приёма, например Проблемный во�
 
 
 class GigaChatExampleHintGenerator:
-    def __init__(self, client: GigaChat) -> None:
+    def __init__(self, client: GigaChat, *, prompt_store: PromptStore | None = None) -> None:
         self._client = client
+        self._prompts = prompt_store
 
     async def generate(
         self,
@@ -58,6 +62,10 @@ class GigaChatExampleHintGenerator:
                 Messages(role=MessagesRole.USER, content=context),
             ],
         )
+        if self._prompts is not None:
+            model = self._prompts.get_mode_model(Mode.EXAMPLE)
+            if model:
+                payload.model = model
         response = await self._client.achat(payload)
         return _parse_hint(response.choices[0].message.content) if response.choices else None
 

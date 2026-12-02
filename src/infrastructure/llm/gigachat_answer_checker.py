@@ -8,10 +8,13 @@ import re
 from typing import TYPE_CHECKING
 
 from application.ports.answer_checker import AnswerChecker, CheckResult
+from domain.states import Mode
 from infrastructure.content.cc_novichok import TRAINING_BLOCKS
 
 if TYPE_CHECKING:
     from gigachat import GigaChat
+
+    from infrastructure.llm.prompt_store import PromptStore
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +53,13 @@ class GigaChatAnswerChecker(AnswerChecker):
         client: GigaChat,
         fallback: AnswerChecker,
         model: str | None = None,
+        *,
+        prompt_store: PromptStore | None = None,
     ) -> None:
         self._client = client
         self._fallback = fallback
         self._model = model
+        self._prompts = prompt_store
 
     async def check_training_answer(
         self,
@@ -105,8 +111,11 @@ class GigaChatAnswerChecker(AnswerChecker):
         payload = Chat(
             messages=[Messages(role=role_map[role], content=content) for role, content in messages],
         )
-        if self._model:
-            payload.model = self._model
+        model = self._model
+        if self._prompts is not None:
+            model = self._prompts.get_mode_model(Mode.TRAINING, model)
+        if model:
+            payload.model = model
         resp = await self._client.achat(payload)
         choices = getattr(resp, "choices", None) or []
         if not choices:

@@ -72,7 +72,12 @@ async def test_hint_reads_current_case_prompt_and_model(tmp_path: Path) -> None:
 
     default = f"{DEFAULT_EXAMPLE_HINT_PROMPT}\n\n{EXAMPLE_HINT_RESPONSE_FORMAT}"
     await generator.generate(case_id="cc_novichok", dialogue=(), previous_hints=())
-    assert client.payload.messages[0].content == default
+    system, data = client.payload.messages
+    assert system.content == default
+    assert all(
+        technique in system.content for technique in ("SPIN", "ХПВ", "AIDA", "ПУСК", "Сторителлинг")
+    )
+    assert "Беспроцентный период" in json.loads(data.content)["facts"]
 
     store.set_example_hint_prompt("spin", None)
     await generator.generate(case_id="spin", dialogue=(), previous_hints=())
